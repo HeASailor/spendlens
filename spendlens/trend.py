@@ -23,6 +23,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 
+from .names import GENERIC_ITEM
 from .variance import item_key, unit_price
 
 MIN_PERIODS = 4              # periods with enough invoices before an item gets a trend
@@ -98,7 +99,7 @@ def price_trend(rows: list[dict], canon_of: dict[str, str],
         per = period_of(r.get("date", ""), period)
         key = item_key(r)
         qp = unit_price(r)
-        if not per or not key or not qp:
+        if not per or not key or not qp or GENERIC_ITEM.match(key):
             continue
         qty, price = qp
         cell = book[key][per][canon_of.get(r["supplier"], r["supplier"])]

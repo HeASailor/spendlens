@@ -12,7 +12,8 @@ LEGAL_SUFFIXES = {
 
 
 def normalize_name(name: str) -> str:
-    s = re.sub(r"[^a-z0-9 ]", " ", name.lower())
+    s = re.sub(r"^\s*(m\s*/\s*s\.?|messrs\.?)\s+", "", name.lower())
+    s = re.sub(r"[^a-z0-9 ]", " ", s)
     tokens = [t for t in s.split() if t not in LEGAL_SUFFIXES]
     return " ".join(tokens)
 
@@ -25,3 +26,6 @@ def name_similarity(a: str, b: str) -> float:
     if re.findall(r"\d+", a) != re.findall(r"\d+", b):
         return 0.0
     return SequenceMatcher(None, a, b).ratio()
+
+
+GENERIC_ITEM = re.compile(r"^\s*(misc\b|miscellaneous|others?\b|sundry|sundries|general\b|various)", re.I)

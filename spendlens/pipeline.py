@@ -5,22 +5,27 @@ Needs DuckDB:  pip install duckdb
 from __future__ import annotations
 
 import csv
+import glob
 import os
+import re
 
-from .analyze import analyze, load
+from .analyze import analyze, cluster_suppliers, load
 from .automap import build_sql
 from .contracts import load_contracts
 from .cube import apply_corrections, load_corrections, write_outputs
 from .export import export_xlsx
+from .names import normalize_name
+from .prep import csv_header
 from . import report
 
 REQUIRED = ["supplier", "amount"]
 OPTIONAL = ["category", "item", "description", "date", "po_number", "payment_terms_days",
             "quantity", "invoice_no", "currency", "uom", "business_unit", "plant", "cost_centre"]
-DATE_FORMATS = ["%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%d.%m.%Y", "%d-%b-%Y", "%Y%m%d",
-                "%Y-%m-%d %H:%M:%S"]
 MAX_SUPPLIERS = 20000
 MAX_ROWS = 3_000_000
+TOTAL_ROW = r"^\s*((grand|sub|report)[\s-]*totals?\b.*|totals?(\s+(amount|spend|value))?\s*:?)\s*$"
+NO_PO = ("", "NA", "N/A", "N.A.", "NIL", "NONE", "NULL", "-", "--", "TBD", "0", "#N/A", "#REF!",
+         "NO PO", "NOPO", "NOT APPLICABLE", "NOT AVAILABLE")
 
 
 def _q(s: str) -> str:
@@ -28,38 +33,99 @@ def _q(s: str) -> str:
 
 
 def _num(col: str) -> str:
-    return f"TRY_CAST(replace(replace(trim({col}::VARCHAR), ',', ''), ' ', '') AS DOUBLE)"
+    """Rupee markers, thousands separators, SAP trailing minus (1,200-) and (1,200)."""
+    s = f"regexp_replace(upper(trim({col}::VARCHAR)), '₹|INR|RS\\.?|/-|,|\\s|\u00a0', '', 'g')"
+    s = f"regexp_replace({s}, '^\\((.*)\\)$', '-\\1')"
+    s = f"regexp_replace({s}, '^([0-9.]+)-$', '-\\1')"
+    return f"TRY_CAST({s} AS DOUBLE)"
 
 
-def build(files: list[str], sql_file: str, out: str, memory: str = "4GB") -> dict:
-    """Load, map, check and summarise. Writes clean, rejected and duplicate files into `out`."""
+def _date(col: str) -> tuple[str, str]:
+    """(ISO date or '', note). Day-first unless the second part can only be a day."""
+    def p(fmt):
+        return f"try_strptime({col}, {_q(fmt)})"
+
+    def m(rx):
+        return f"regexp_full_match({col}, {_q(rx)})"
+
+    sep = "replace(replace(" + col + ", '/', '-'), '.', '-')"
+    dmy4, dmy2 = m(r"\d{1,2}[-/.]\d{1,2}[-/.]\d{4}"), m(r"\d{1,2}[-/.]\d{1,2}[-/.]\d{2}")
+    second = f"TRY_CAST(split_part({sep}, '-', 2) AS INTEGER)"
+    value = f"""CASE
+        WHEN {m(r'[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}')} THEN {p('%Y-%m-%d')}
+        WHEN {m(r'[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8}')} THEN {p('%Y-%m-%d %H:%M:%S')}
+        WHEN {m(r'[0-9]{8}')} THEN {p('%Y%m%d')}
+        WHEN {dmy4} AND {second} > 12 THEN try_strptime({sep}, '%m-%d-%Y')
+        WHEN {dmy4} THEN try_strptime({sep}, '%d-%m-%Y')
+        WHEN {dmy2} AND {second} > 12 THEN try_strptime({sep}, '%m-%d-%y')
+        WHEN {dmy2} THEN try_strptime({sep}, '%d-%m-%y')
+        WHEN {m(r'[0-9]{1,2}[- ][A-Za-z]{3}[- ][0-9]{4}')} THEN try_strptime(replace({col}, ' ', '-'), '%d-%b-%Y')
+        WHEN {m(r'[0-9]{1,2}[- ][A-Za-z]{3}[- ][0-9]{2}')} THEN try_strptime(replace({col}, ' ', '-'), '%d-%b-%y')
+        END"""
+    both = f"({dmy4} OR {dmy2}) AND {second} <= 12 AND TRY_CAST(split_part({sep}, '-', 1) AS INTEGER) <= 12 AND TRY_CAST(split_part({sep}, '-', 1) AS INTEGER) <> {second}"
+    note = f"""CASE WHEN ({dmy4} OR {dmy2}) AND {second} > 12 THEN 'read as month-first'
+        WHEN {both} THEN 'ambiguous, read as day-first' ELSE '' END"""
+    return f"coalesce(strftime({value}, '%Y-%m-%d'), '')", note
+
+
+def load_removals(folder: str) -> set[str]:
+    """Group ids the user marked remove_extra = yes in a saved copy of a duplicates file."""
+    ids = set()
+    for path in sorted(glob.glob(os.path.join(folder, "*.csv"))):
+        with open(path, newline="", encoding="utf-8-sig") as f:
+            for r in csv.DictReader(f):
+                if (r.get("remove_extra") or "").strip().lower() in ("yes", "y") and r.get("group_id"):
+                    ids.add(r["group_id"].strip())
+    return ids
+
+
+def build(files: list[str], sql_file: str, out: str, memory: str = "4GB",
+          corrections: str = "corrections", notes: list | None = None) -> dict:
+    """Load, map, check and summarise. Writes line-level, clean, rejected and review files into `out`."""
     try:
         import duckdb
     except ImportError:
         raise ValueError("this command needs DuckDB: pip install duckdb")
     os.makedirs(out, exist_ok=True)
+    notes = list(notes or [])
     db = os.path.join(out, "_work.duckdb")
     if os.path.exists(db):
         os.remove(db)
     con = duckdb.connect(db)
+    path_of = lambda n: _q(os.path.join(out, n))
+    copy = lambda sql, name: con.execute(f"COPY ({sql}) TO {path_of(name)} (HEADER)")
+    one = lambda sql: con.execute(sql).fetchone()
     try:
         con.execute(f"SET memory_limit={_q(memory)}")
-        con.execute("SET preserve_insertion_order=false")
+        con.execute("SET enable_progress_bar=false")
         views = []
         for n, path in enumerate(files):
-            con.execute(f"CREATE VIEW raw{n} AS SELECT * FROM read_csv({_q(path)}, all_varchar=true, "
-                        "header=true, store_rejects=true)")
-            views.append(f"SELECT * FROM raw{n}")
+            extra = ""
+            if not sql_file:
+                found = csv_header(path)
+                if found is None:
+                    raise ValueError(f"{os.path.basename(path)}: no header row with supplier and "
+                                     "amount columns. Fix the headers or move the file out of 'raw'.")
+                skip, delim = found
+                extra = f", skip={skip}, delim={_q(delim)}"
+                if skip:
+                    notes.append(f"{os.path.basename(path)}: ignored {skip} line(s) above the header")
+            con.execute(f"CREATE VIEW file{n} AS SELECT * FROM read_csv({_q(path)}, all_varchar=true, "
+                        f"header=true, store_rejects=true{extra})")
+            views.append(f"SELECT {_q(os.path.basename(path))} AS source_file, "
+                         f"row_number() OVER () AS source_record, * FROM file{n}")
         con.execute("CREATE VIEW raw AS " + " UNION ALL BY NAME ".join(views))
         if sql_file:
             with open(sql_file, encoding="utf-8-sig") as f:
                 sql = f.read().strip().rstrip(";")
             mapping = {}
         else:
-            sql, mapping = build_sql([r[0] for r in con.execute("DESCRIBE raw").fetchall()])
+            cols = [r[0] for r in con.execute("DESCRIBE raw").fetchall()
+                    if r[0] not in ("source_file", "source_record")]
+            sql, mapping = build_sql(cols)
+            sql = sql.replace("SELECT ", "SELECT source_file, source_record,\n       ", 1)
         con.execute(f"CREATE TABLE mapped AS {sql}")
-        bad_lines = con.execute(
-            "SELECT count(DISTINCT (file_id, line)) FROM reject_errors").fetchone()[0]
+        bad_lines = one("SELECT count(DISTINCT (file_id, line)) FROM reject_errors")[0]
         cols = {r[0].lower() for r in con.execute("DESCRIBE mapped").fetchall()}
         missing = [c for c in REQUIRED if c not in cols]
         if missing:
@@ -68,15 +134,19 @@ def build(files: list[str], sql_file: str, out: str, memory: str = "4GB") -> dic
         def text(c):
             return f"coalesce(trim({c}::VARCHAR), '')" if c in cols else "''"
 
-        formats = "[" + ",".join(_q(x) for x in DATE_FORMATS) + "]"
-        date = (f"coalesce(strftime(try_strptime({text('date')}, {formats}), '%Y-%m-%d'), '')")
+        date, note = _date(text("date"))
+        po = (f"CASE WHEN upper({text('po_number')}) IN ({','.join(_q(x) for x in NO_PO)}) "
+              f"THEN '' ELSE {text('po_number')} END")
         con.execute(f"""CREATE TABLE typed AS SELECT
-            {text('supplier')} AS supplier, {_num('amount')} AS amount,
+            row_number() OVER () AS line_id,
+            {'source_file' if 'source_file' in cols else "''"} AS source_file,
+            {'source_record' if 'source_record' in cols else 'NULL'} AS source_record,
+            {text('supplier')} AS supplier, {_num('amount') if 'amount' in cols else 'NULL'} AS amount,
             {text('amount')} AS amount_raw,
             {text('category')} AS category, {text('item')} AS item,
             {text('description')} AS description,
-            {date} AS date, {text('date')} AS date_raw,
-            {text('po_number')} AS po_number, {text('payment_terms_days')} AS payment_terms_days,
+            {date} AS date, {note} AS date_note, {text('date')} AS date_raw,
+            {po} AS po_number, {text('payment_terms_days')} AS payment_terms_days,
             {_num('quantity') if 'quantity' in cols else 'NULL::DOUBLE'} AS quantity,
             {text('invoice_no')} AS invoice_no, upper({text('currency')}) AS currency,
             upper({text('uom')}) AS uom,
@@ -84,60 +154,161 @@ def build(files: list[str], sql_file: str, out: str, memory: str = "4GB") -> dic
             {text('cost_centre')} AS cost_centre
             FROM mapped""")
         con.execute("DROP TABLE mapped")
-        currencies = [r[0] for r in con.execute(
-            "SELECT DISTINCT currency FROM typed WHERE currency <> ''").fetchall()]
+        currencies = {r[0].replace("₹", "INR").replace("RS", "INR") for r in con.execute(
+            "SELECT DISTINCT currency FROM typed WHERE currency <> ''").fetchall()}
         if len(currencies) > 1:
             raise ValueError(f"more than one currency ({', '.join(sorted(currencies)[:8])}); "
                              "convert to one in the mapping SQL")
-        reason = """CASE WHEN supplier = '' THEN 'missing supplier'
+        reason = f"""CASE WHEN regexp_matches(lower(supplier), {_q(TOTAL_ROW)})
+              OR (supplier = '' AND regexp_matches(lower(concat_ws('|', item, description, invoice_no)), '(grand|sub)[ -]?total'))
+              THEN 'total / subtotal row'
+            WHEN supplier = '' THEN 'missing supplier'
             WHEN amount IS NULL OR NOT isfinite(amount) THEN 'unreadable amount'
-            WHEN amount < 0 THEN 'negative (credit note / reversal)'
             WHEN amount = 0 THEN 'zero amount' END"""
-        con.execute(f"CREATE VIEW checked AS SELECT *, {reason} AS reason FROM typed")
-        con.execute(f"COPY (SELECT * FROM checked WHERE reason IS NOT NULL) TO "
-                    f"{_q(os.path.join(out, 'rejected_rows.csv'))} (HEADER)")
+        con.execute(f"CREATE TABLE checked AS SELECT *, {reason} AS reason FROM typed")
+        con.execute("DROP TABLE typed")
+        copy("SELECT * FROM checked WHERE reason IS NOT NULL ORDER BY line_id", "rejected_rows.csv")
         rejected = con.execute("""SELECT reason, count(*), coalesce(sum(amount) FILTER
             (WHERE isfinite(amount)), 0) FROM checked WHERE reason IS NOT NULL
             GROUP BY 1 ORDER BY 2 DESC""").fetchall()
-        con.execute("CREATE VIEW good AS SELECT * FROM checked WHERE reason IS NULL")
-        con.execute("""CREATE TABLE dups AS SELECT supplier, invoice_no, amount, date, item,
-            quantity, count(*) AS times, amount * (count(*) - 1) AS value_at_risk
-            FROM good WHERE invoice_no <> '' GROUP BY supplier, invoice_no, amount, date, item, quantity HAVING count(*) > 1""")
-        con.execute(f"COPY (SELECT * FROM dups ORDER BY value_at_risk DESC) TO "
-                    f"{_q(os.path.join(out, 'possible_duplicates.csv'))} (HEADER)")
-        con.execute("""CREATE TABLE clean AS SELECT supplier, category,
+        raw_rows = one("SELECT count(*) FROM checked")[0]
+
+        # --- one standard name per supplier
+        names = [r[0] for r in con.execute(
+            "SELECT DISTINCT supplier FROM checked WHERE reason IS NULL").fetchall()]
+        if not names:
+            raise ValueError("no valid rows after checks; see rejected_rows.csv")
+        if len(names) > MAX_SUPPLIERS:
+            raise ValueError(f"{len(names):,} supplier names; join the vendor master in the "
+                             "mapping SQL, or split by business unit")
+        weight = dict(con.execute("SELECT supplier, sum(abs(amount)) FROM checked "
+                                  "WHERE reason IS NULL GROUP BY 1").fetchall())
+        std = {}
+        for group in cluster_suppliers(names):
+            best = max(sorted(group), key=lambda x: weight[x])
+            canon = " ".join(normalize_name(best).split()).title() or best
+            for x in group:
+                std[x] = canon
+        map_path = os.path.join(out, "supplier_mapping.csv")
+        with open(map_path, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["supplier_original", "supplier_standard"])
+            w.writerows(sorted(std.items(), key=lambda kv: (kv[1], kv[0])))
+        con.execute(f"CREATE TABLE names AS SELECT * FROM read_csv({_q(map_path)}, header=true, "
+                    "all_varchar=true, delim=',', quote='\"', escape='\"')")
+        # suggestions only: these may be separate legal entities
+        canon = sorted(set(std.values()))
+        have = set(canon)
+        with open(os.path.join(out, "possible_supplier_matches.csv"), "w", newline="", encoding="utf-8-sig") as f:
+            w = csv.writer(f)
+            w.writerow(["supplier", "may_be_same_as"])
+            for c in canon:
+                short = re.sub(r"\s+(India|Group|Holdings|International)$", "", c)
+                if short != c and short in have:
+                    w.writerow([c, short])
+        con.execute("""CREATE TABLE good AS SELECT c.*, coalesce(n.supplier_standard, c.supplier) AS supplier_standard,
+            regexp_replace(upper(invoice_no), '[^A-Z0-9]', '', 'g') AS invoice_key
+            FROM checked c LEFT JOIN names n ON trim(n.supplier_original) = c.supplier
+            WHERE c.reason IS NULL""")
+        con.execute("DROP TABLE checked")
+
+        # --- likely duplicates: same supplier, invoice (ignoring punctuation), PO, line detail
+        key = "supplier_standard, invoice_key, po_number, amount, date, item, quantity"
+        con.execute(f"""CREATE TABLE dups AS SELECT
+            'D' || substr(md5(concat_ws('|', {key})), 1, 10) AS group_id, {key},
+            string_agg(DISTINCT invoice_no, ' / ') AS invoice_numbers, min(line_id) AS keep_line,
+            count(*) AS times, amount * (count(*) - 1) AS value_at_risk
+            FROM good WHERE invoice_key <> '' AND amount > 0 GROUP BY {key} HAVING count(*) > 1""")
+        removals = load_removals(corrections)
+        con.execute("CREATE TABLE removals(group_id VARCHAR)")
+        if removals:
+            con.executemany("INSERT INTO removals VALUES (?)", [[x] for x in sorted(removals)])
+        # --- header total repeated across PO lines: warn, never correct without confirmation
+        rkey = "supplier_standard, invoice_key, amount, date"
+        con.execute(f"""CREATE TABLE repeats AS SELECT
+            'R' || substr(md5(concat_ws('|', {rkey})), 1, 10) AS group_id, {rkey},
+            string_agg(po_number, ' / ') AS po_numbers, string_agg(item, ' / ') AS items,
+            min(line_id) AS keep_line, count(*) AS times, amount * (count(*) - 1) AS value_at_risk
+            FROM good WHERE invoice_key <> '' AND amount > 0 GROUP BY {rkey}
+            HAVING count(DISTINCT po_number) > 1""")
+        for table, name, kcols in (("dups", "possible_duplicates.csv", key),
+                                   ("repeats", "possible_repeated_totals.csv", rkey)):
+            copy(f"SELECT * EXCLUDE (keep_line), '' AS remove_extra FROM {table} "
+                 "ORDER BY value_at_risk DESC, group_id", name)
+        drop = []
+        for table, kcols in (("dups", key), ("repeats", rkey)):
+            on = " AND ".join(f"g.{c.strip()} IS NOT DISTINCT FROM d.{c.strip()}" for c in kcols.split(","))
+            drop.append(f"SELECT g.line_id FROM good g JOIN {table} d ON {on} "
+                        "WHERE d.group_id IN (SELECT group_id FROM removals) AND g.line_id <> d.keep_line")
+        con.execute("CREATE TABLE dropped AS " + " UNION ".join(drop))
+        removed = one("SELECT count(*), coalesce(sum(amount),0) FROM good WHERE line_id IN (SELECT line_id FROM dropped)")
+
+        # --- line-level standard data set and invoice to PO links
+        split = r"list_filter(list_transform(string_split_regex(po_number, '\s*[,;|&]\s*|\s+/\s+|\s+AND\s+'), lambda x: trim(x)), lambda x: x <> '')"
+        copy("""SELECT line_id, source_file, source_record, supplier AS supplier_original, supplier_standard,
+            invoice_no, po_number, date, date_raw, date_note, amount, amount_raw, quantity, uom, item,
+            description, category, business_unit, plant, cost_centre,
+            CASE WHEN line_id IN (SELECT line_id FROM dropped) THEN 'removed: confirmed duplicate'
+                 WHEN amount < 0 THEN 'credit' ELSE 'invoice' END AS line_status
+            FROM good ORDER BY line_id""", "clean_lines.csv")
+        copy(f"""SELECT line_id, supplier_standard, invoice_no, unnest(pos) AS po_number, len(pos) AS pos_on_line,
+            amount AS line_amount, CASE WHEN len(pos) = 1 THEN amount END AS amount_for_this_po
+            FROM (SELECT *, {split} AS pos FROM good WHERE po_number <> ''
+                  AND line_id NOT IN (SELECT line_id FROM dropped)) ORDER BY line_id""", "invoice_po_link.csv")
+        con.execute("CREATE VIEW live AS SELECT * FROM good WHERE line_id NOT IN (SELECT line_id FROM dropped)")
+
+        # --- net credits against the same supplier and item first, then the same supplier
+        con.execute("""CREATE TABLE by_item AS SELECT supplier_standard s, item i,
+            coalesce(sum(amount) FILTER (WHERE amount > 0), 0) pos,
+            coalesce(-sum(amount) FILTER (WHERE amount < 0), 0) neg,
+            coalesce(sum(quantity) FILTER (WHERE amount > 0), 0) qpos,
+            coalesce(sum(abs(quantity)) FILTER (WHERE amount < 0), 0) qneg
+            FROM live GROUP BY 1, 2""")
+        con.execute("""CREATE TABLE by_sup AS SELECT s, sum(greatest(pos - neg, 0)) pos,
+            sum(greatest(neg - pos, 0)) neg FROM by_item GROUP BY 1""")
+        con.execute("""CREATE TABLE factors AS SELECT b.s, b.i,
+            CASE WHEN b.pos > 0 THEN greatest(b.pos - b.neg, 0) / b.pos ELSE 0 END
+              * CASE WHEN t.pos > 0 THEN greatest(t.pos - t.neg, 0) / t.pos ELSE 0 END AS fa,
+            CASE WHEN b.qpos > 0 THEN greatest(b.qpos - b.qneg, 0) / b.qpos ELSE 1 END AS fq
+            FROM by_item b JOIN by_sup t USING (s)""")
+        unapplied = one("SELECT coalesce(sum(greatest(neg - pos, 0)), 0) FROM by_sup")[0]
+        con.execute("""CREATE TABLE clean AS SELECT l.supplier, category,
             CASE WHEN item <> '' AND uom <> '' THEN item || ' [' || uom || ']' ELSE item END AS item,
             description, date,
             CASE WHEN po_number = '' THEN '' ELSE 'PO' END AS po_number,
-            payment_terms_days, business_unit, plant, cost_centre, sum(amount) AS amount,
-            CASE WHEN count(quantity) = count(*) THEN sum(quantity) END AS quantity
-            FROM good GROUP BY supplier, category, 3, description, date, 6,
+            payment_terms_days, business_unit, plant, cost_centre, sum(amount * f.fa) AS amount,
+            CASE WHEN count(quantity) = count(*) THEN sum(quantity * f.fq) END AS quantity
+            FROM live l JOIN factors f ON f.s = l.supplier_standard AND f.i = l.item
+            WHERE amount > 0 AND f.fa > 0
+            GROUP BY l.supplier, category, 3, description, date, 6,
             payment_terms_days, business_unit, plant, cost_centre, (quantity IS NULL)""")
-        one = lambda s: con.execute(s).fetchone()
         stats = {
-            "raw_rows": one("SELECT count(*) FROM typed")[0],
+            "raw_rows": raw_rows,
             "bad_lines": bad_lines,
             "rejected": rejected,
             "good_rows": one("SELECT count(*) FROM good")[0],
-            "good_amount": one("SELECT coalesce(sum(amount),0) FROM good")[0],
+            "good_amount": one("SELECT coalesce(sum(amount),0) FROM live")[0],
+            "credits": one("SELECT count(*), coalesce(sum(amount),0) FROM live WHERE amount < 0"),
+            "unapplied_credit": unapplied,
+            "removed": removed,
             "clean_rows": one("SELECT count(*) FROM clean")[0],
             "clean_amount": one("SELECT coalesce(sum(amount),0) FROM clean")[0],
-            "suppliers": one("SELECT count(DISTINCT supplier) FROM clean")[0],
-            "bad_dates": one("SELECT count(*) FROM good WHERE date = '' AND date_raw <> ''")[0],
-            "dup_groups": one("SELECT count(*) FROM dups")[0],
-            "dup_value": one("SELECT coalesce(sum(value_at_risk),0) FROM dups")[0],
+            "suppliers": len(set(std.values())),
+            "bad_dates": one("SELECT count(*) FROM live WHERE date = '' AND date_raw <> ''")[0],
+            "month_first": one("SELECT count(*) FROM live WHERE date_note LIKE 'read as month%'")[0],
+            "ambiguous": one("SELECT count(*) FROM live WHERE date_note LIKE 'ambiguous%'")[0],
+            "dup_groups": one("SELECT count(*) FROM dups WHERE group_id NOT IN (SELECT group_id FROM removals)")[0],
+            "dup_value": one("SELECT coalesce(sum(value_at_risk),0) FROM dups WHERE group_id NOT IN (SELECT group_id FROM removals)")[0],
+            "rep_groups": one("SELECT count(*) FROM repeats WHERE group_id NOT IN (SELECT group_id FROM removals)")[0],
+            "rep_value": one("SELECT coalesce(sum(value_at_risk),0) FROM repeats WHERE group_id NOT IN (SELECT group_id FROM removals)")[0],
+            "notes": notes,
         }
-        if not stats["good_rows"]:
-            raise ValueError("no valid rows after checks; see rejected_rows.csv")
-        if stats["suppliers"] > MAX_SUPPLIERS:
-            raise ValueError(f"{stats['suppliers']:,} supplier names; join the vendor master in the "
-                             "mapping SQL, or split by business unit")
         if stats["clean_rows"] > MAX_ROWS:
             raise ValueError(f"{stats['clean_rows']:,} rows after summarising; reduce detail "
                              "(for example drop description, or set date to month start)")
         stats["mapping"] = mapping
         stats["clean_path"] = os.path.join(out, "clean_spend.csv")
-        con.execute(f"COPY clean TO {_q(stats['clean_path'])} (HEADER)")
+        copy("SELECT * FROM clean", "clean_spend.csv")
         return stats
     finally:
         con.close()
@@ -156,6 +327,9 @@ def actions(a, stats: dict) -> list[list]:
     if stats["dup_groups"]:
         add("Possible duplicate invoices", f"{stats['dup_groups']:,} repeated invoice lines",
             "AP to verify against source invoices and block or recover", stats["dup_value"])
+    if stats["rep_groups"]:
+        add("Possible repeated invoice totals", f"{stats['rep_groups']:,} invoices with the same amount on different POs",
+            "Check whether the header total is repeated on each PO line", stats["rep_value"])
     for i in a.price_items[:10]:
         add("Price variance", f"{i.item}: {i.spread_pct:.0f}% spread across suppliers",
             f"Check spec and terms, then negotiate towards {i.best_supplier}", i.gap_value)
@@ -176,8 +350,8 @@ def actions(a, stats: dict) -> list[list]:
 
 
 def run(files, sql_file, out, title="Spend Analysis", units="indian", contracts=None,
-        memory="4GB", corrections="corrections") -> dict:
-    stats = build(files, sql_file, out, memory)
+        memory="4GB", corrections="corrections", notes=None) -> dict:
+    stats = build(files, sql_file, out, memory, corrections, notes)
     rows = load(stats["clean_path"])
     report.UNITS["mode"] = units
     corrected = apply_corrections(rows, load_corrections(corrections))
@@ -192,17 +366,23 @@ def run(files, sql_file, out, title="Spend Analysis", units="indian", contracts=
         w.writerow(["No", "Area", "Finding", "Action", "Value involved", "Owner", "Due", "Status"])
         w.writerows(acts)
     m = report.money
-    diff = stats["good_amount"] - stats["clean_amount"]
+    diff = stats["good_amount"] - stats["clean_amount"] + stats["unapplied_credit"]
     lines = [f"Data quality: {title}", "",
+             *([f"WARNING: {n}" for n in stats["notes"]] + [""] if stats["notes"] else []),
              f"Rows read: {stats['raw_rows']:,}",
              f"Malformed lines skipped by the CSV reader: {stats['bad_lines']:,}",
-             *[f"Rejected, {r}: {n:,} rows, value {m(v)}" for r, n, v in stats["rejected"]],
+             *[f"Rejected, {r}: {n:,} rows, readable value {m(v)}" for r, n, v in stats["rejected"]],
              f"Valid rows: {stats['good_rows']:,}",
-             f"Summarised rows: {stats['clean_rows']:,}",
-             f"Total valid spend: {stats['good_amount']:,.2f}",
-             f"Total after summarising: {stats['clean_amount']:,.2f} (difference {diff:,.2f})",
+             f"Credits netted: {stats['credits'][0]:,} rows, value {m(-stats['credits'][1])}",
+             f"Credits with no spend to net against: {m(stats['unapplied_credit'])}",
+             f"Confirmed duplicates removed: {stats['removed'][0]:,} rows, value {m(stats['removed'][1])}",
+             f"Net spend: {stats['good_amount']:,.2f}",
+             f"Total in clean_spend.csv: {stats['clean_amount']:,.2f} (unexplained difference {diff:,.2f})",
              f"Unreadable dates (spend kept, date blank): {stats['bad_dates']:,}",
-             f"Possible duplicates (not removed): {stats['dup_groups']:,}, value {m(stats['dup_value'])}",
+             f"Dates read as month-first: {stats['month_first']:,}",
+             f"Ambiguous dates read as day-first (CHECK): {stats['ambiguous']:,}",
+             f"Possible duplicates (still in total): {stats['dup_groups']:,}, value {m(stats['dup_value'])}",
+             f"Possible repeated invoice totals (still in total): {stats['rep_groups']:,}, value {m(stats['rep_value'])}",
              f"Rows with a saved category correction: {corrected:,}",
              "", "Columns used:",
              *[f"  {t} <- {', '.join(c)}" for t, c in stats["mapping"].items()],

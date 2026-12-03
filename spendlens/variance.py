@@ -14,6 +14,8 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 
+from .names import GENERIC_ITEM
+
 MIN_INVOICES = 3   # a supplier needs this many invoices for an item to count as a price point
 
 
@@ -72,7 +74,7 @@ def price_variance(rows: list[dict], canon_of: dict[str, str],
     for r in rows:
         key = item_key(r)
         qp = unit_price(r)
-        if not key or not qp:
+        if not key or not qp or GENERIC_ITEM.match(key):
             continue
         qty, price = qp
         cell = book[key][canon_of.get(r["supplier"], r["supplier"])]
