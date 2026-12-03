@@ -102,7 +102,27 @@ def main(argv: list[str] | None = None) -> int:
     t = sub.add_parser("taxonomy", help="write the built-in category list as a CSV you can edit")
     t.add_argument("-o", "--out", default="taxonomy.csv")
 
+    r = sub.add_parser("pipeline", help="raw CSVs -> report and action list (needs duckdb)")
+    r.add_argument("files", nargs="+")
+    r.add_argument("--sql", help="optional custom mapping; columns are auto-detected without it")
+    r.add_argument("-o", "--out", default="output")
+    r.add_argument("--title", default="Spend Analysis")
+    r.add_argument("--units", choices=["intl", "indian"], default="indian")
+    r.add_argument("--contracts", metavar="FILE")
+    r.add_argument("--memory", default="4GB")
+
     args = p.parse_args(argv)
+
+    if args.cmd == "pipeline":
+        from .pipeline import run
+        try:
+            s = run(args.files, args.sql, args.out, args.title, args.units, args.contracts, args.memory)
+        except Exception as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        print(s["summary"])
+        print(f"Actions: {s['actions']}\nOutput folder: {args.out}")
+        return 0
 
     if args.cmd == "generate":
         n = write_csv(args.out, args.rows, args.seed)
