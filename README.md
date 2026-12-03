@@ -8,6 +8,12 @@ No dependencies. No cloud. No data leaves your machine.
 
 ![SpendLens report](docs/SpendLens-full-report.png)
 
+## Client files to actions, no SQL
+
+Drop CSV or Excel exports into `raw/` and double-click `run.bat` (Windows) or `run.command` (Mac). Columns are detected automatically. You get the report, an action list, a pivot-ready spend cube, data quality checks and a category review file. See [START_HERE.md](START_HERE.md).
+
+Tested on 10 million synthetic rows (about 900 MB of CSV): about 85 seconds and 2.1 GB peak RAM on the test machine. This path needs DuckDB and openpyxl; the core CLI still has no dependencies. Processing stays on your machine, with no AI.
+
 ## Why
 
 Every Source-to-Pay engagement starts the same way: someone exports a year of invoices, and the first week goes into cleaning supplier names and building the same five pivot tables. SpendLens automates that first pass so the conversation can start from the findings.
