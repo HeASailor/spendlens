@@ -12,7 +12,11 @@ No dependencies. No cloud. No data leaves your machine.
 
 Drop CSV or Excel exports into `raw/` and double-click `run.bat` (Windows) or `run.command` (Mac). Columns are detected automatically. You get the report, an action list, a pivot-ready spend cube, data quality checks and a category review file. See [START_HERE.md](START_HERE.md).
 
-Tested on 10 million synthetic rows (about 900 MB of CSV): about 85 seconds and 2.1 GB peak RAM on the test machine. This path needs DuckDB and openpyxl; the core CLI still has no dependencies. Processing stays on your machine, with no AI.
+**v0.6** adds a line-level standard data set (`clean_lines.csv`) and an invoice-to-PO table. It skips title and total rows, reads ₹ / Rs. and SAP trailing-minus amounts, nets credits, treats NA / TBD as no PO, and flags likely duplicates and repeated invoice totals for you to confirm.
+
+Limits: ambiguous dates such as 03/05/2026 are read day-first and counted in `data_quality.txt`. Name variants such as "X India" are suggested, not merged.
+
+Volume: 2 million synthetic rows that barely summarise (142 MB CSV) took about 3.5 minutes and 4.5 GB peak RAM on a 2-core test machine. A 10 million row file of the same kind stopped at the summarised-row limit. Data with more repetition summarises further; test on your own. This path needs DuckDB and openpyxl; the core CLI still has no dependencies. Processing stays on your machine, with no AI.
 
 ## Why
 

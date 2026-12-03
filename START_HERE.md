@@ -12,7 +12,18 @@ Results open in the browser and are saved under `output/`:
 - category_review.csv (see below)
 - rejected_rows.csv, possible_duplicates.csv, clean_spend.csv
 
-One header row per file or sheet. All amounts in one currency. Text dates must be day-first or YYYY-MM-DD.
+Title rows above the header are skipped. All amounts must be in one currency.
+Dates are read day-first unless only month-first is possible; ambiguous ones are counted in data_quality.txt.
+Credits are netted against the same supplier and item, then the same supplier.
+
+## Standard data set
+- clean_lines.csv: every valid line with original and standard supplier, invoice, PO, source file and record
+- invoice_po_link.csv: one row per invoice line and PO. Amounts are not split when one cell holds several POs
+- supplier_mapping.csv and possible_supplier_matches.csv (suggestions, not merged)
+
+## Confirm duplicates
+Nothing is removed automatically. In possible_duplicates.csv or possible_repeated_totals.csv, put yes in
+`remove_extra`, save the file into `corrections` and run again.
 For very large data use CSV, not Excel.
 
 ## Fix categories once
