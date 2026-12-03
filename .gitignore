@@ -6,3 +6,7 @@ build/
 dist/
 /spend.csv
 /report.html
+raw/
+output/
+corrections/
+contracts/
