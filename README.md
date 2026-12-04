@@ -12,6 +12,8 @@ No dependencies. No cloud. No data leaves your machine.
 
 Drop CSV or Excel exports into `raw/` and double-click `run.bat` (Windows) or `run.command` (Mac). Columns are detected automatically. You get the report, an action list, a pivot-ready spend cube, data quality checks and a category review file. See [START_HERE.md](START_HERE.md).
 
+**v0.7** converts multiple currencies to INR using your own rate file, reads decimal-comma amounts and standardises units of measure (see START_HERE.md).
+
 **v0.6** adds a line-level standard data set (`clean_lines.csv`) and an invoice-to-PO table. It skips title and total rows, reads ₹ / Rs. and SAP trailing-minus amounts, nets credits, treats NA / TBD as no PO, and flags likely duplicates and repeated invoice totals for you to confirm.
 
 Limits: ambiguous dates such as 03/05/2026 are read day-first and counted in `data_quality.txt`. Name variants such as "X India" are suggested, not merged.

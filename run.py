@@ -15,7 +15,7 @@ def main():
     from spendlens.pipeline import run
     from spendlens.prep import excel_to_csv
     notes = []
-    for folder in ("raw", "corrections", "contracts"):
+    for folder in ("raw", "corrections", "contracts", "rates"):
         os.makedirs(folder, exist_ok=True)
     out = os.path.join("output", datetime.datetime.now().strftime("%Y%m%d_%H%M%S"))
     conv = os.path.join(out, "converted")

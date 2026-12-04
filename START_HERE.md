@@ -16,6 +16,19 @@ Title rows above the header are skipped. All amounts must be in one currency.
 Dates are read day-first unless only month-first is possible; ambiguous ones are counted in data_quality.txt.
 Credits are netted against the same supplier and item, then the same supplier.
 
+## Currencies and units
+Everything is converted to INR. Put a CSV in the `rates` folder:
+
+    currency,valid_from,rate_to_base
+    USD,,83.00
+    EUR,2026-04-01,91.50
+
+`rate_to_base` is INR for 1 unit. `valid_from` is optional; the latest rate on or before the invoice date is used.
+The numbers above only show the format, use the client's approved rates. If a rate is missing the run stops and
+writes fx_rates_needed.csv. SAP local-currency amount columns are taken as already in INR.
+A plain $ is read as USD unless a currency column says otherwise. Units such as MT, KGS, GM, NOS and DOZ are
+standardised (TON is read as metric tonne). Original amount, currency, rate, quantity and unit stay in clean_lines.csv.
+
 ## Standard data set
 - clean_lines.csv: every valid line with original and standard supplier, invoice, PO, source file and record
 - invoice_po_link.csv: one row per invoice line and PO. Amounts are not split when one cell holds several POs
