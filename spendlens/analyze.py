@@ -7,6 +7,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from .classify import TAXONOMY, classify_rows
+from .numbers import to_float
 from .contracts import Contract, Coverage, contract_coverage
 from .names import name_similarity, normalize_name
 from .trend import has_dates, price_trend
@@ -69,7 +70,7 @@ def load(path: str) -> list[dict]:
         for r in reader:
             r = {k.strip().lower(): (v or "").strip() for k, v in r.items() if k}
             try:
-                r["amount"] = float(r["amount"].replace(",", ""))
+                r["amount"] = to_float(r["amount"])
             except ValueError:
                 continue  # skip unparseable amounts
             if r["amount"] <= 0 or not r["supplier"]:

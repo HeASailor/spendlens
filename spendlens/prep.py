@@ -15,6 +15,34 @@ def is_header(cells) -> bool:
     return "supplier" in found and "amount" in found
 
 
+def to_utf8(path: str, folder: str, notes: list) -> str:
+    """ERP exports are often UTF-16 or Windows-1252. Returns a UTF-8 path."""
+    import codecs
+    import os
+    with open(path, "rb") as f:
+        start = f.read(4)
+    if start.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        enc = "utf-16"
+    else:
+        try:
+            decoder = codecs.getincrementaldecoder("utf-8")()
+            with open(path, "rb") as f:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    decoder.decode(block)
+                decoder.decode(b"", True)
+            return path
+        except UnicodeDecodeError:
+            enc = "cp1252"
+    os.makedirs(folder, exist_ok=True)
+    out = os.path.join(folder, os.path.basename(path))
+    with open(path, encoding=enc, errors="replace", newline="") as src, \
+            open(out, "w", encoding="utf-8", newline="") as dst:
+        for block in iter(lambda: src.read(1 << 20), ""):
+            dst.write(block)
+    notes.append(f"{os.path.basename(path)}: converted from {enc} to UTF-8, check special characters")
+    return out
+
+
 def csv_header(path: str):
     """(lines to skip, delimiter) of the header row, or None if no header is found."""
     with open(path, encoding="utf-8-sig", errors="replace", newline="") as f:
@@ -24,6 +52,16 @@ def csv_header(path: str):
             if is_header(next(csv.reader([line], delimiter=d), [])):
                 return n, d
     return None
+
+
+def cell(v):
+    if isinstance(v, datetime.date):
+        return v.strftime("%Y-%m-%d")
+    # four or more decimals, so a true Excel number such as 1.234 is never mistaken for thousands
+    if isinstance(v, float) and not v.is_integer():
+        text = f"{v:.6f}".rstrip("0")
+        return text + "0" * max(0, 4 - len(text.split(".")[1]))
+    return int(v) if isinstance(v, float) else v
 
 
 def excel_to_csv(path: str, folder: str, notes: list) -> list[str]:
@@ -56,6 +94,8 @@ def excel_to_csv(path: str, folder: str, notes: list) -> list[str]:
             w.writerow([h if h is not None else f"blank{i}" for i, h in enumerate(head)])
             for r in rows:
                 if any(v not in (None, "") for v in r):
-                    w.writerow([v.strftime("%Y-%m-%d") if isinstance(v, datetime.date) else v for v in r])
+                    w.writerow([cell(v) for v in r])
         made.append(out)
+    if len(made) > 1:
+        notes.append(f"{Path(path).name}: {len(made)} sheets loaded, check none is a copy or pivot of another")
     return made

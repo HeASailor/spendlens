@@ -15,8 +15,9 @@ from .contracts import load_contracts
 from .cube import apply_corrections, load_corrections, write_outputs
 from .export import export_xlsx
 from .names import normalize_name
-from .normalise import CURRENCY_ALIASES, MARKERS, UNITS, load_rates
-from .prep import csv_header
+from .normalise import CURRENCY_ALIASES, DOLLARS, MARKERS, UNITS, load_file_settings, load_merges, load_rates
+from .numbers import AMBIGUOUS_COMMA, AMBIGUOUS_DOT, EU_SURE, STD_SURE
+from .prep import csv_header, to_utf8
 from . import report
 
 REQUIRED = ["supplier", "amount"]
@@ -33,20 +34,27 @@ def _q(s: str) -> str:
     return "'" + s.replace("'", "''") + "'"
 
 
-def _num(col: str) -> str:
-    """Rupee markers, thousands separators, SAP trailing minus (1,200-) and (1,200)."""
-    strip = _q(MARKERS + r"|/-|\s|\x{00a0}")
-    s = f"regexp_replace(upper(trim({col}::VARCHAR)), {strip}, '', 'g')"
-    # 1.234,56 and 1234,56 are decimal commas; Indian and western grouping always ends in 3 digits
-    s = (f"CASE WHEN regexp_full_match({s}, '[(-]?([0-9]{{1,3}}(\\.[0-9]{{3}})+|[0-9]+),[0-9]{{1,2}}[)-]?') "
-         f"THEN replace(replace({s}, '.', ''), ',', '.') ELSE replace({s}, ',', '') END")
-    s = f"regexp_replace({s}, '^\\((.*)\\)$', '-\\1')"
-    s = f"regexp_replace({s}, '^([0-9.]+)-$', '-\\1')"
-    return f"TRY_CAST({s} AS DOUBLE)"
+def _strip(col: str) -> str:
+    """Amount text without currency markers, spaces or the Indian '/-'."""
+    strip = _q(MARKERS + r"|/-|\s|\x{00a0}|'")
+    return f"regexp_replace(upper(trim({col}::VARCHAR)), {strip}, '', 'g')"
 
 
-def _date(col: str) -> tuple[str, str]:
-    """(ISO date or '', note). Day-first unless the second part can only be a day."""
+def _num(s: str, european_group: str) -> str:
+    """Parse stripped text. Unambiguous values decide for themselves, the rest follow the file's format."""
+    full = lambda rx: f"regexp_full_match({s}, {_q(rx)})"
+    eu = f"replace(replace({s}, '.', ''), ',', '.')"
+    std = f"replace({s}, ',', '')"
+    v = (f"CASE WHEN {full(EU_SURE)} THEN {eu} WHEN {full(STD_SURE)} THEN {std} "
+         f"WHEN forced = 'european' THEN {eu} WHEN forced = 'standard' THEN {std} "
+         f"WHEN {european_group} THEN {eu} ELSE {std} END")
+    v = f"regexp_replace({v}, '^\\((.*)\\)$', '-\\1')"
+    v = f"regexp_replace({v}, '^([0-9.]+)-$', '-\\1')"
+    return f"TRY_CAST({v} AS DOUBLE)"
+
+
+def _date(col: str, mdy: str = "false", chosen: str = "false") -> tuple[str, str]:
+    """(ISO date or '', note). `mdy` is true for month-first files, `chosen` when the user said so."""
     def p(fmt):
         return f"try_strptime({col}, {_q(fmt)})"
 
@@ -56,20 +64,23 @@ def _date(col: str) -> tuple[str, str]:
     sep = "replace(replace(" + col + ", '/', '-'), '.', '-')"
     dmy4, dmy2 = m(r"\d{1,2}[-/.]\d{1,2}[-/.]\d{4}"), m(r"\d{1,2}[-/.]\d{1,2}[-/.]\d{2}")
     second = f"TRY_CAST(split_part({sep}, '-', 2) AS INTEGER)"
+    first = f"TRY_CAST(split_part({sep}, '-', 1) AS INTEGER)"
+    swap = f"({second} > 12 OR ({mdy} AND {first} <= 12))"
     value = f"""CASE
         WHEN {m(r'[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}')} THEN {p('%Y-%m-%d')}
         WHEN {m(r'[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8}')} THEN {p('%Y-%m-%d %H:%M:%S')}
         WHEN {m(r'[0-9]{8}')} THEN {p('%Y%m%d')}
-        WHEN {dmy4} AND {second} > 12 THEN try_strptime({sep}, '%m-%d-%Y')
+        WHEN {dmy4} AND {swap} THEN try_strptime({sep}, '%m-%d-%Y')
         WHEN {dmy4} THEN try_strptime({sep}, '%d-%m-%Y')
-        WHEN {dmy2} AND {second} > 12 THEN try_strptime({sep}, '%m-%d-%y')
+        WHEN {dmy2} AND {swap} THEN try_strptime({sep}, '%m-%d-%y')
         WHEN {dmy2} THEN try_strptime({sep}, '%d-%m-%y')
         WHEN {m(r'[0-9]{1,2}[- ][A-Za-z]{3}[- ][0-9]{4}')} THEN try_strptime(replace({col}, ' ', '-'), '%d-%b-%Y')
         WHEN {m(r'[0-9]{1,2}[- ][A-Za-z]{3}[- ][0-9]{2}')} THEN try_strptime(replace({col}, ' ', '-'), '%d-%b-%y')
         END"""
-    both = f"({dmy4} OR {dmy2}) AND {second} <= 12 AND TRY_CAST(split_part({sep}, '-', 1) AS INTEGER) <= 12 AND TRY_CAST(split_part({sep}, '-', 1) AS INTEGER) <> {second}"
+    both = f"({dmy4} OR {dmy2}) AND {second} <= 12 AND {first} <= 12 AND {first} <> {second}"
     note = f"""CASE WHEN ({dmy4} OR {dmy2}) AND {second} > 12 THEN 'read as month-first'
-        WHEN {both} THEN 'ambiguous, read as day-first' ELSE '' END"""
+        WHEN {both} AND NOT ({chosen}) AND {mdy} THEN 'ambiguous, read as month-first (rest of file is)'
+        WHEN {both} AND NOT ({chosen}) THEN 'ambiguous, read as day-first' ELSE '' END"""
     return f"coalesce(strftime({value}, '%Y-%m-%d'), '')", note
 
 
@@ -108,6 +119,7 @@ def build(files: list[str], sql_file: str, out: str, memory: str = "4GB",
         for n, path in enumerate(files):
             extra = ""
             if not sql_file:
+                path = to_utf8(path, os.path.join(out, "utf8"), notes)
                 found = csv_header(path)
                 if found is None:
                     raise ValueError(f"{os.path.basename(path)}: no header row with supplier and "
@@ -140,20 +152,19 @@ def build(files: list[str], sql_file: str, out: str, memory: str = "4GB",
         def text(c):
             return f"coalesce(trim({c}::VARCHAR), '')" if c in cols else "''"
 
-        date, note = _date(text("date"))
         po = (f"CASE WHEN upper({text('po_number')}) IN ({','.join(_q(x) for x in NO_PO)}) "
               f"THEN '' ELSE {text('po_number')} END")
         con.execute(f"""CREATE TABLE typed AS SELECT
             row_number() OVER () AS line_id,
             {'source_file' if 'source_file' in cols else "''"} AS source_file,
             {'source_record' if 'source_record' in cols else 'NULL'} AS source_record,
-            {text('supplier')} AS supplier, {_num('amount') if 'amount' in cols else 'NULL'} AS amount,
+            {text('supplier')} AS supplier, {_strip(text('amount'))} AS amt_s,
             {text('amount')} AS amount_raw,
             {text('category')} AS category, {text('item')} AS item,
             {text('description')} AS description,
-            {date} AS date, {note} AS date_note, {text('date')} AS date_raw,
+            {text('date')} AS date_raw,
             {po} AS po_number, {text('payment_terms_days')} AS payment_terms_days,
-            {_num('quantity') if 'quantity' in cols else 'NULL::DOUBLE'} AS quantity,
+            {_strip(text('quantity'))} AS qty_s,
             {text('invoice_no')} AS invoice_no, upper({text('currency')}) AS currency,
             upper({text('uom')}) AS uom,
             {text('business_unit')} AS business_unit, {text('plant')} AS plant,
@@ -167,15 +178,72 @@ def build(files: list[str], sql_file: str, out: str, memory: str = "4GB",
         marker = alias.format(x=f"regexp_extract(upper(amount_raw), {_q(MARKERS)})")
         column = alias.format(x="currency")
         local = "coalesce(amount_is_local, false)"
-        con.execute(f"""CREATE TABLE cur AS SELECT * EXCLUDE (currency, amount_is_local),
-            {column} AS cur_column, {marker} AS cur_marker, {local} AS is_local FROM typed""")
-        con.execute(f"""CREATE TABLE cur2 AS SELECT *,
+        # --- per-file settings the user saved, then evidence from the file itself
+        settings = load_file_settings(corrections)
+        con.execute("CREATE TABLE settings(f VARCHAR, forced VARCHAR, date_order VARCHAR, dollar VARCHAR)")
+        for name, v in settings.items():
+            con.execute("INSERT INTO settings VALUES (?, ?, ?, ?)",
+                        [name, v.get("number_format", ""), v.get("date_order", ""), v.get("dollar_currency", "")])
+        con.execute(f"""CREATE TABLE cur AS SELECT t.* EXCLUDE (currency, amount_is_local),
+            {column} AS cur_column,
+            CASE WHEN regexp_extract(upper(amount_raw), {_q(MARKERS)}) = '$' AND coalesce(s.dollar, '') <> ''
+                 THEN s.dollar ELSE {marker} END AS cur_marker,
+            regexp_extract(upper(amount_raw), {_q(MARKERS)}) AS raw_marker,
+            {local} AS is_local, coalesce(s.forced, '') AS forced, coalesce(s.date_order, '') AS date_order,
+            coalesce(s.dollar, '') AS dollar
+            FROM typed t LEFT JOIN settings s ON s.f = t.source_file""")
+        dollars = ",".join(_q(x) for x in DOLLARS)
+        con.execute(f"""CREATE TABLE cur1 AS SELECT * EXCLUDE (cur_marker),
+            CASE WHEN raw_marker = '$' AND cur_column IN ({dollars}) THEN cur_column ELSE cur_marker END AS cur_marker,
+            CASE WHEN raw_marker = '¥' THEN '' ELSE 'x' END AS yen_ok FROM cur""")
+        con.execute(f"""CREATE TABLE cur2a AS SELECT * EXCLUDE (cur_marker),
+            CASE WHEN cur_marker = '¥' THEN '' ELSE cur_marker END AS cur_marker,
             CASE WHEN is_local THEN {_q(base)} WHEN cur_column <> '' THEN cur_column
-                 WHEN cur_marker <> '' THEN cur_marker ELSE {_q(base)} END AS currency,
+                 WHEN cur_marker NOT IN ('', '¥') THEN cur_marker ELSE {_q(base)} END AS currency,
             NOT is_local AND cur_column = '' AND cur_marker = '' AS currency_assumed,
-            NOT is_local AND cur_column <> '' AND cur_marker <> '' AND cur_column <> cur_marker
-              AND NOT regexp_matches(amount_raw, '^[^A-Za-z₹€£]*\\$[^A-Za-z]*$') AS currency_conflict
-            FROM cur""")
+            NOT is_local AND raw_marker = '¥' AND cur_column NOT IN ('JPY', 'CNY') AS yen_unclear,
+            NOT is_local AND cur_column <> '' AND cur_marker NOT IN ('', '¥') AND cur_column <> cur_marker
+              AS currency_conflict
+            FROM cur1""")
+        full = lambda col, rx: f"regexp_full_match({col}, {_q(rx)})"
+        con.execute(f"""CREATE TABLE formats AS SELECT source_file, currency,
+            bool_or({full('amt_s', EU_SURE)}) AS eu, bool_or({full('amt_s', STD_SURE)}) AS std,
+            bool_or({full('amt_s', AMBIGUOUS_DOT)} OR {full('qty_s', AMBIGUOUS_DOT)}) AS dot,
+            bool_or({full('amt_s', AMBIGUOUS_COMMA)} OR {full('qty_s', AMBIGUOUS_COMMA)}) AS comma,
+            any_value(forced) AS forced,
+            min(amt_s) FILTER ({'WHERE ' + full('amt_s', AMBIGUOUS_DOT) + ' OR ' + full('amt_s', AMBIGUOUS_COMMA)}) AS example,
+            min(qty_s) FILTER ({'WHERE ' + full('qty_s', AMBIGUOUS_DOT) + ' OR ' + full('qty_s', AMBIGUOUS_COMMA)}) AS qty_example
+            FROM cur2a GROUP BY 1, 2""")
+        unclear = con.execute("""SELECT source_file, string_agg(currency, ' ' ORDER BY currency),
+            min(coalesce(example, qty_example)) FROM formats
+            WHERE forced = '' AND ((dot AND eu = std) OR (comma AND eu)) GROUP BY 1 ORDER BY 1""").fetchall()
+        if unclear:
+            with open(os.path.join(out, "number_format_needed.csv"), "w", newline="", encoding="utf-8-sig") as f:
+                w = csv.writer(f)
+                w.writerow(["file", "number_format", "currencies", "example"])
+                for name, curs, example in unclear:
+                    w.writerow([name, "", curs, example])
+            raise ValueError("cannot tell the number format (is 1.234 one thousand or one point two?) in: "
+                             f"{', '.join(r[0] for r in unclear)}. Fill number_format (european or standard) in "
+                             f"{os.path.join(out, 'number_format_needed.csv')}, save it in 'corrections' and run again.")
+        # --- dates: a file with only month-first evidence is read month-first throughout
+        sep = "replace(replace(date_raw, '/', '-'), '.', '-')"
+        slash = "regexp_full_match(date_raw, '[0-9]{1,2}[-/.][0-9]{1,2}[-/.]([0-9]{2}|[0-9]{4})')"
+        con.execute(f"""CREATE TABLE orders AS SELECT source_file,
+            coalesce(bool_or({slash} AND TRY_CAST(split_part({sep}, '-', 2) AS INTEGER) > 12), false)
+            AND NOT coalesce(bool_or({slash} AND TRY_CAST(split_part({sep}, '-', 1) AS INTEGER) > 12), false) AS us
+            FROM cur2a GROUP BY 1""")
+        date, note = _date("date_raw", "(date_order = 'mdy' OR (date_order = '' AND us))", "date_order <> ''")
+        eu_group = "(eu AND NOT std)"
+        con.execute(f"""CREATE TABLE cur2 AS SELECT c.* EXCLUDE (amt_s, qty_s, forced, date_order, dollar, raw_marker, yen_ok),
+            {_num('amt_s', eu_group)} AS amount, {_num('qty_s', eu_group)} AS quantity,
+            {date} AS date, {note} AS date_note
+            FROM (SELECT a.*, f.eu, f.std, o.us FROM cur2a a
+                  JOIN formats f ON f.source_file = a.source_file AND f.currency = a.currency
+                  JOIN orders o ON o.source_file = a.source_file) c""")
+        con.execute("ALTER TABLE cur2 DROP COLUMN eu")
+        con.execute("ALTER TABLE cur2 DROP COLUMN std")
+        con.execute("ALTER TABLE cur2 DROP COLUMN us")
         con.execute("CREATE TABLE fx(c VARCHAR, since VARCHAR, rate DOUBLE)")
         table = load_rates(rates)
         if table:
@@ -187,7 +255,7 @@ def build(files: list[str], sql_file: str, out: str, memory: str = "4GB",
         missing_fx = con.execute(f"""SELECT currency, count(*), min(nullif(date, '')), max(date),
             count(*) FILTER (WHERE date = '') FROM cur2 LEFT JOIN lookup USING (line_id)
             WHERE currency <> {_q(base)} AND rate IS NULL AND amount IS NOT NULL AND amount <> 0
-              AND NOT currency_conflict GROUP BY 1 ORDER BY 1""").fetchall()
+              AND NOT currency_conflict AND NOT yen_unclear GROUP BY 1 ORDER BY 1""").fetchall()
         if missing_fx:
             with open(os.path.join(out, "fx_rates_needed.csv"), "w", newline="", encoding="utf-8-sig") as f:
                 w = csv.writer(f)
@@ -208,13 +276,14 @@ def build(files: list[str], sql_file: str, out: str, memory: str = "4GB",
             coalesce(u.std, c.uom) AS uom, c.quantity * coalesce(u.factor, 1) AS quantity
             FROM cur2 c LEFT JOIN lookup l USING (line_id)
             LEFT JOIN units u ON u.u = regexp_replace(c.uom, '[^A-Z0-9]', '', 'g')""")
-        for t in ("typed", "cur", "cur2", "lookup"):
+        for t in ("typed", "cur", "cur1", "cur2a", "cur2", "lookup", "formats", "orders", "settings"):
             con.execute(f"DROP TABLE {t}")
         con.execute("ALTER TABLE normal RENAME TO typed")
         reason = f"""CASE WHEN regexp_matches(lower(supplier), {_q(TOTAL_ROW)})
               OR (supplier = '' AND regexp_matches(lower(concat_ws('|', item, description, invoice_no)), '(grand|sub)[ -]?total'))
               THEN 'total / subtotal row'
             WHEN supplier = '' THEN 'missing supplier'
+            WHEN yen_unclear THEN '¥ could be JPY or CNY: add a currency column'
             WHEN currency_conflict THEN 'currency column and amount text disagree'
             WHEN amount_original IS NULL OR NOT isfinite(amount_original) THEN 'unreadable amount'
             WHEN amount = 0 THEN 'zero amount' END"""
@@ -242,6 +311,10 @@ def build(files: list[str], sql_file: str, out: str, memory: str = "4GB",
             canon = " ".join(normalize_name(best).split()).title() or best
             for x in group:
                 std[x] = canon
+        for a_name, b_name in load_merges(corrections):
+            for x, canon_name in list(std.items()):
+                if canon_name == a_name:
+                    std[x] = b_name
         map_path = os.path.join(out, "supplier_mapping.csv")
         with open(map_path, "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
@@ -254,11 +327,11 @@ def build(files: list[str], sql_file: str, out: str, memory: str = "4GB",
         have = set(canon)
         with open(os.path.join(out, "possible_supplier_matches.csv"), "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f)
-            w.writerow(["supplier", "may_be_same_as"])
+            w.writerow(["supplier", "may_be_same_as", "merge"])
             for c in canon:
                 short = re.sub(r"\s+(India|Group|Holdings|International)$", "", c)
                 if short != c and short in have:
-                    w.writerow([c, short])
+                    w.writerow([c, short, ""])
         con.execute("""CREATE TABLE good AS SELECT c.*, coalesce(n.supplier_standard, c.supplier) AS supplier_standard,
             regexp_replace(upper(invoice_no), '[^A-Z0-9]', '', 'g') AS invoice_key
             FROM checked c LEFT JOIN names n ON trim(n.supplier_original) = c.supplier
@@ -349,13 +422,14 @@ def build(files: list[str], sql_file: str, out: str, memory: str = "4GB",
             "clean_amount": one("SELECT coalesce(sum(amount),0) FROM clean")[0],
             "suppliers": len(set(std.values())),
             "bad_dates": one("SELECT count(*) FROM live WHERE date = '' AND date_raw <> ''")[0],
-            "month_first": one("SELECT count(*) FROM live WHERE date_note LIKE 'read as month%'")[0],
+            "month_first": one("SELECT count(*) FROM live WHERE date_note LIKE '%read as month-first%' AND date_note NOT LIKE 'ambiguous%'")[0],
             "ambiguous": one("SELECT count(*) FROM live WHERE date_note LIKE 'ambiguous%'")[0],
             "dup_groups": one("SELECT count(*) FROM dups WHERE group_id NOT IN (SELECT group_id FROM removals)")[0],
             "dup_value": one("SELECT coalesce(sum(value_at_risk),0) FROM dups WHERE group_id NOT IN (SELECT group_id FROM removals)")[0],
             "rep_groups": one("SELECT count(*) FROM repeats WHERE group_id NOT IN (SELECT group_id FROM removals)")[0],
             "rep_value": one("SELECT coalesce(sum(value_at_risk),0) FROM repeats WHERE group_id NOT IN (SELECT group_id FROM removals)")[0],
             "notes": notes,
+            "settings": settings,
             "base": base,
             "currencies": con.execute("SELECT currency, count(*), sum(amount_original), sum(amount) FROM live GROUP BY 1 ORDER BY 4 DESC").fetchall(),
             "assumed_base": one("SELECT count(*) FROM live WHERE currency_assumed")[0],
@@ -425,6 +499,10 @@ def run(files, sql_file, out, title="Spend Analysis", units="indian", contracts=
         w.writerows(acts)
     m = report.money
     diff = stats["good_amount"] - stats["clean_amount"] + stats["unapplied_credit"]
+    if stats["bad_lines"]:
+        stats["notes"].append(f"{stats['bad_lines']:,} malformed line(s) could not be read and are NOT in the totals")
+    if stats["ambiguous"]:
+        stats["notes"].append(f"{stats['ambiguous']:,} dates could be day-first or month-first; set date_order per file if wrong")
     lines = [f"Data quality: {title}", "",
              *([f"WARNING: {n}" for n in stats["notes"]] + [""] if stats["notes"] else []),
              f"Rows read: {stats['raw_rows']:,}",
@@ -446,6 +524,8 @@ def run(files, sql_file, out, title="Spend Analysis", units="indian", contracts=
              *[f"  {c}: {n:,} lines, {o:,.2f} original = {v:,.2f} {stats['base']}" for c, n, o, v in stats["currencies"]],
              f"Lines with no currency shown, taken as {stats['base']}: {stats['assumed_base']:,}",
              f"Lines with unit of measure standardised: {stats['units_changed']:,}",
+             *[f"Setting applied, {f_}: " + ", ".join(f"{k}={v}" for k, v in d.items())
+               for f_, d in stats["settings"].items()],
              "", "Columns used:",
              *[f"  {t} <- {', '.join(c)}" for t, c in stats["mapping"].items()],
              "", "Note: invoice counts in report.html are summarised rows."]
