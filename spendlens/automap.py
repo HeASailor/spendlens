@@ -24,6 +24,9 @@ ALIASES = {
 }
 
 
+LOCAL_AMOUNT = ("amountinr", "netamountinr", "amountinlocalcurrency", "amountinlc", "dmbtr")
+
+
 def _key(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.lower())
 
@@ -38,10 +41,6 @@ def detect(columns: list[str]) -> dict[str, list[str]]:
         hits = [c for n in names for c in by_key.get(n, [])]
         if hits:
             found[target] = hits
-    # an amount already in INR makes a document-currency column misleading
-    if found.get("amount") and _key(found["amount"][0]) in (
-            "amountinr", "netamountinr", "amountinlocalcurrency", "amountinlc", "dmbtr"):
-        found.pop("currency", None)
     return found
 
 
@@ -57,4 +56,9 @@ def build_sql(columns: list[str]) -> tuple[str, dict[str, list[str]]]:
         quoted = ['nullif(trim("%s"), \'\')' % c.replace('"', '""') for c in cols]
         expr = quoted[0] if len(quoted) == 1 else f"coalesce({', '.join(quoted)})"
         parts.append(f"{expr} AS {target}")
+    local = [c for c in found["amount"] if _key(c) in LOCAL_AMOUNT]
+    if local:
+        # these amounts are already in company currency, whatever the document currency says
+        any_local = " OR ".join('nullif(trim("%s"), \'\') IS NOT NULL' % c.replace('"', '""') for c in local)
+        parts.append(f"({any_local}) AS amount_is_local")
     return "SELECT " + ",\n       ".join(parts) + "\nFROM raw", found

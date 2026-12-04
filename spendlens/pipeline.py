@@ -15,6 +15,7 @@ from .contracts import load_contracts
 from .cube import apply_corrections, load_corrections, write_outputs
 from .export import export_xlsx
 from .names import normalize_name
+from .normalise import CURRENCY_ALIASES, MARKERS, UNITS, load_rates
 from .prep import csv_header
 from . import report
 
@@ -34,7 +35,10 @@ def _q(s: str) -> str:
 
 def _num(col: str) -> str:
     """Rupee markers, thousands separators, SAP trailing minus (1,200-) and (1,200)."""
-    s = f"regexp_replace(upper(trim({col}::VARCHAR)), '₹|INR|RS\\.?|/-|,|\\s|\u00a0', '', 'g')"
+    s = f"regexp_replace(upper(trim({col}::VARCHAR)), {_q(MARKERS + r'|/-|\s|\x{00a0}')}, '', 'g')"
+    # 1.234,56 and 1234,56 are decimal commas; Indian and western grouping always ends in 3 digits
+    s = (f"CASE WHEN regexp_full_match({s}, '[(-]?([0-9]{{1,3}}(\\.[0-9]{{3}})+|[0-9]+),[0-9]{{1,2}}[)-]?') "
+         f"THEN replace(replace({s}, '.', ''), ',', '.') ELSE replace({s}, ',', '') END")
     s = f"regexp_replace({s}, '^\\((.*)\\)$', '-\\1')"
     s = f"regexp_replace({s}, '^([0-9.]+)-$', '-\\1')"
     return f"TRY_CAST({s} AS DOUBLE)"
@@ -80,7 +84,8 @@ def load_removals(folder: str) -> set[str]:
 
 
 def build(files: list[str], sql_file: str, out: str, memory: str = "4GB",
-          corrections: str = "corrections", notes: list | None = None) -> dict:
+          corrections: str = "corrections", notes: list | None = None,
+          rates: str | None = "rates", base: str = "INR") -> dict:
     """Load, map, check and summarise. Writes line-level, clean, rejected and review files into `out`."""
     try:
         import duckdb
@@ -151,19 +156,66 @@ def build(files: list[str], sql_file: str, out: str, memory: str = "4GB",
             {text('invoice_no')} AS invoice_no, upper({text('currency')}) AS currency,
             upper({text('uom')}) AS uom,
             {text('business_unit')} AS business_unit, {text('plant')} AS plant,
-            {text('cost_centre')} AS cost_centre
+            {text('cost_centre')} AS cost_centre,
+            {'amount_is_local' if 'amount_is_local' in cols else 'false'} AS amount_is_local
             FROM mapped""")
         con.execute("DROP TABLE mapped")
-        currencies = {r[0].replace("₹", "INR").replace("RS", "INR") for r in con.execute(
-            "SELECT DISTINCT currency FROM typed WHERE currency <> ''").fetchall()}
-        if len(currencies) > 1:
-            raise ValueError(f"more than one currency ({', '.join(sorted(currencies)[:8])}); "
-                             "convert to one in the mapping SQL")
+        # --- one currency: column first, then the marker inside the amount, else the base currency
+        base = base.upper()
+        alias = "CASE {x} " + " ".join(f"WHEN {_q(k)} THEN {_q(v)}" for k, v in CURRENCY_ALIASES.items()) + " ELSE {x} END"
+        marker = alias.format(x=f"regexp_extract(upper(amount_raw), {_q(MARKERS)})")
+        column = alias.format(x="currency")
+        local = "coalesce(amount_is_local, false)"
+        con.execute(f"""CREATE TABLE cur AS SELECT * EXCLUDE (currency, amount_is_local),
+            {column} AS cur_column, {marker} AS cur_marker, {local} AS is_local FROM typed""")
+        con.execute(f"""CREATE TABLE cur2 AS SELECT *,
+            CASE WHEN is_local THEN {_q(base)} WHEN cur_column <> '' THEN cur_column
+                 WHEN cur_marker <> '' THEN cur_marker ELSE {_q(base)} END AS currency,
+            NOT is_local AND cur_column = '' AND cur_marker = '' AS currency_assumed,
+            NOT is_local AND cur_column <> '' AND cur_marker <> '' AND cur_column <> cur_marker
+              AND NOT regexp_matches(amount_raw, '^[^A-Za-z₹€£]*\\$[^A-Za-z]*$') AS currency_conflict
+            FROM cur""")
+        con.execute("CREATE TABLE fx(c VARCHAR, since VARCHAR, rate DOUBLE)")
+        table = load_rates(rates)
+        if table:
+            con.executemany("INSERT INTO fx VALUES (?, ?, ?)", table)
+        con.execute(f"""CREATE TABLE lookup AS SELECT line_id, arg_max(rate, since) AS rate
+            FROM cur2 JOIN fx ON fx.c = cur2.currency
+              AND (since = '' OR (date <> '' AND since <= date))
+            WHERE currency <> {_q(base)} GROUP BY line_id""")
+        missing_fx = con.execute(f"""SELECT currency, count(*), min(nullif(date, '')), max(date),
+            count(*) FILTER (WHERE date = '') FROM cur2 LEFT JOIN lookup USING (line_id)
+            WHERE currency <> {_q(base)} AND rate IS NULL AND amount IS NOT NULL AND amount <> 0
+              AND NOT currency_conflict GROUP BY 1 ORDER BY 1""").fetchall()
+        if missing_fx:
+            with open(os.path.join(out, "fx_rates_needed.csv"), "w", newline="", encoding="utf-8-sig") as f:
+                w = csv.writer(f)
+                w.writerow(["currency", "valid_from", "rate_to_base", "lines", "first_date", "last_date", "undated_lines"])
+                for c, n, lo, hi, undated in missing_fx:
+                    w.writerow([c, "", "", n, lo or "", hi or "", undated])
+            raise ValueError(f"exchange rate to {base} missing for: {', '.join(r[0] for r in missing_fx)}. "
+                             f"Fill rate_to_base in {os.path.join(out, 'fx_rates_needed.csv')}, "
+                             "save it in the 'rates' folder and run again.")
+
+        # --- one unit per dimension
+        con.execute("CREATE TABLE units(u VARCHAR, std VARCHAR, factor DOUBLE)")
+        con.executemany("INSERT INTO units VALUES (?, ?, ?)", [[k, v[0], v[1]] for k, v in UNITS.items()])
+        con.execute(f"""CREATE TABLE normal AS SELECT c.* EXCLUDE (amount, quantity, uom, cur_column, cur_marker, is_local),
+            c.amount AS amount_original, c.quantity AS quantity_original, c.uom AS uom_original,
+            CASE WHEN c.currency = {_q(base)} THEN 1.0 ELSE l.rate END AS fx_rate,
+            round(c.amount * CASE WHEN c.currency = {_q(base)} THEN 1.0 ELSE l.rate END, 2) AS amount,
+            coalesce(u.std, c.uom) AS uom, c.quantity * coalesce(u.factor, 1) AS quantity
+            FROM cur2 c LEFT JOIN lookup l USING (line_id)
+            LEFT JOIN units u ON u.u = regexp_replace(c.uom, '[^A-Z0-9]', '', 'g')""")
+        for t in ("typed", "cur", "cur2", "lookup"):
+            con.execute(f"DROP TABLE {t}")
+        con.execute("ALTER TABLE normal RENAME TO typed")
         reason = f"""CASE WHEN regexp_matches(lower(supplier), {_q(TOTAL_ROW)})
               OR (supplier = '' AND regexp_matches(lower(concat_ws('|', item, description, invoice_no)), '(grand|sub)[ -]?total'))
               THEN 'total / subtotal row'
             WHEN supplier = '' THEN 'missing supplier'
-            WHEN amount IS NULL OR NOT isfinite(amount) THEN 'unreadable amount'
+            WHEN currency_conflict THEN 'currency column and amount text disagree'
+            WHEN amount_original IS NULL OR NOT isfinite(amount_original) THEN 'unreadable amount'
             WHEN amount = 0 THEN 'zero amount' END"""
         con.execute(f"CREATE TABLE checked AS SELECT *, {reason} AS reason FROM typed")
         con.execute("DROP TABLE typed")
@@ -246,7 +298,8 @@ def build(files: list[str], sql_file: str, out: str, memory: str = "4GB",
         # --- line-level standard data set and invoice to PO links
         split = r"list_filter(list_transform(string_split_regex(po_number, '\s*[,;|&]\s*|\s+/\s+|\s+AND\s+'), lambda x: trim(x)), lambda x: x <> '')"
         copy("""SELECT line_id, source_file, source_record, supplier AS supplier_original, supplier_standard,
-            invoice_no, po_number, date, date_raw, date_note, amount, amount_raw, quantity, uom, item,
+            invoice_no, po_number, date, date_raw, date_note, amount, amount_original, currency, fx_rate, amount_raw,
+            quantity, uom, quantity_original, uom_original, item,
             description, category, business_unit, plant, cost_centre,
             CASE WHEN line_id IN (SELECT line_id FROM dropped) THEN 'removed: confirmed duplicate'
                  WHEN amount < 0 THEN 'credit' ELSE 'invoice' END AS line_status
@@ -302,6 +355,10 @@ def build(files: list[str], sql_file: str, out: str, memory: str = "4GB",
             "rep_groups": one("SELECT count(*) FROM repeats WHERE group_id NOT IN (SELECT group_id FROM removals)")[0],
             "rep_value": one("SELECT coalesce(sum(value_at_risk),0) FROM repeats WHERE group_id NOT IN (SELECT group_id FROM removals)")[0],
             "notes": notes,
+            "base": base,
+            "currencies": con.execute("SELECT currency, count(*), sum(amount_original), sum(amount) FROM live GROUP BY 1 ORDER BY 4 DESC").fetchall(),
+            "assumed_base": one("SELECT count(*) FROM live WHERE currency_assumed")[0],
+            "units_changed": one("SELECT count(*) FROM live WHERE uom <> uom_original")[0],
         }
         if stats["clean_rows"] > MAX_ROWS:
             raise ValueError(f"{stats['clean_rows']:,} rows after summarising; reduce detail "
@@ -350,8 +407,8 @@ def actions(a, stats: dict) -> list[list]:
 
 
 def run(files, sql_file, out, title="Spend Analysis", units="indian", contracts=None,
-        memory="4GB", corrections="corrections", notes=None) -> dict:
-    stats = build(files, sql_file, out, memory, corrections, notes)
+        memory="4GB", corrections="corrections", notes=None, rates="rates", base="INR") -> dict:
+    stats = build(files, sql_file, out, memory, corrections, notes, rates, base)
     rows = load(stats["clean_path"])
     report.UNITS["mode"] = units
     corrected = apply_corrections(rows, load_corrections(corrections))
@@ -384,6 +441,10 @@ def run(files, sql_file, out, title="Spend Analysis", units="indian", contracts=
              f"Possible duplicates (still in total): {stats['dup_groups']:,}, value {m(stats['dup_value'])}",
              f"Possible repeated invoice totals (still in total): {stats['rep_groups']:,}, value {m(stats['rep_value'])}",
              f"Rows with a saved category correction: {corrected:,}",
+             "", f"Currency (converted to {stats['base']}):",
+             *[f"  {c}: {n:,} lines, {o:,.2f} original = {v:,.2f} {stats['base']}" for c, n, o, v in stats["currencies"]],
+             f"Lines with no currency shown, taken as {stats['base']}: {stats['assumed_base']:,}",
+             f"Lines with unit of measure standardised: {stats['units_changed']:,}",
              "", "Columns used:",
              *[f"  {t} <- {', '.join(c)}" for t, c in stats["mapping"].items()],
              "", "Note: invoice counts in report.html are summarised rows."]
