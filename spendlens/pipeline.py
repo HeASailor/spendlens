@@ -35,7 +35,8 @@ def _q(s: str) -> str:
 
 def _num(col: str) -> str:
     """Rupee markers, thousands separators, SAP trailing minus (1,200-) and (1,200)."""
-    s = f"regexp_replace(upper(trim({col}::VARCHAR)), {_q(MARKERS + r'|/-|\s|\x{00a0}')}, '', 'g')"
+    strip = _q(MARKERS + r"|/-|\s|\x{00a0}")
+    s = f"regexp_replace(upper(trim({col}::VARCHAR)), {strip}, '', 'g')"
     # 1.234,56 and 1234,56 are decimal commas; Indian and western grouping always ends in 3 digits
     s = (f"CASE WHEN regexp_full_match({s}, '[(-]?([0-9]{{1,3}}(\\.[0-9]{{3}})+|[0-9]+),[0-9]{{1,2}}[)-]?') "
          f"THEN replace(replace({s}, '.', ''), ',', '.') ELSE replace({s}, ',', '') END")
