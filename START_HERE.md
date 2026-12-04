@@ -29,6 +29,14 @@ writes fx_rates_needed.csv. SAP local-currency amount columns are taken as alrea
 A plain $ is read as USD unless a currency column says otherwise. Units such as MT, KGS, GM, NOS and DOZ are
 standardised (TON is read as metric tonne). Original amount, currency, rate, quantity and unit stay in clean_lines.csv.
 
+## When the tool is not sure
+- `number_format_needed.csv`: fill `number_format` with european (1.234,50) or standard (1,234.50).
+- Wrong dates or dollar: save a CSV in `corrections` with columns `file,date_order,dollar_currency`
+  (date_order dmy or mdy; dollar_currency USD, SGD, AUD, CAD, HKD or NZD). Use the file name shown in clean_lines.csv.
+- Same supplier under two names: put yes in `merge` in possible_supplier_matches.csv.
+
+Save these files into `corrections` and run again.
+
 ## Standard data set
 - clean_lines.csv: every valid line with original and standard supplier, invoice, PO, source file and record
 - invoice_po_link.csv: one row per invoice line and PO. Amounts are not split when one cell holds several POs

@@ -12,6 +12,9 @@ sys.path.insert(0, HERE)
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")  # old Windows consoles cannot print every symbol
     from spendlens.pipeline import run
     from spendlens.prep import excel_to_csv
     notes = []
@@ -19,8 +22,13 @@ def main():
         os.makedirs(folder, exist_ok=True)
     out = os.path.join("output", datetime.datetime.now().strftime("%Y%m%d_%H%M%S"))
     conv = os.path.join(out, "converted")
-    files = glob.glob(os.path.join("raw", "*.csv"))
-    books = [p for p in glob.glob(os.path.join("raw", "*.xlsx")) if not Path(p).name.startswith("~$")]
+    found = sorted(p for p in glob.glob(os.path.join("raw", "*"))
+                   if os.path.isfile(p) and not Path(p).name.startswith(("~$", ".")))
+    files = [p for p in found if p.lower().endswith(".csv")]
+    books = [p for p in found if p.lower().endswith((".xlsx", ".xlsm"))]
+    for p in found:
+        if p not in files and p not in books:
+            notes.append(f"SKIPPED {Path(p).name}: only CSV and XLSX files are read")
     if books:
         os.makedirs(conv, exist_ok=True)
         for b in books:
