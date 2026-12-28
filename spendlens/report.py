@@ -29,7 +29,7 @@ def money(x: float) -> str:
     return f"{x:,.0f}"
 
 
-def _bars(items: list[tuple[str, float]], width=560, bar_h=22, gap=10, color="#2dd4bf") -> str:
+def _bars(items: list[tuple[str, float]], width=560, bar_h=22, gap=10, color="#22d3ee") -> str:
     if not items:
         return ""
     mx = max(v for _, v in items) or 1
@@ -61,16 +61,16 @@ def _line(points: list[tuple[str, float]], width=560, height=170) -> str:
     labels = "".join(
         f'<text x="{x:.1f}" y="{height - 6}" class="lbl" text-anchor="middle">{points[i][0][5:]}</text>'
         for i, (x, _) in enumerate(xy) if i % max(1, len(points) // 6) == 0)
-    dots = "".join(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3" fill="#fbbf24"/>' for x, y in xy)
+    dots = "".join(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3" fill="#a78bfa"/>' for x, y in xy)
     return (f'<svg viewBox="0 0 {width} {height}" role="img">'
             f'<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">'
-            f'<stop offset="0" stop-color="#fbbf24" stop-opacity=".35"/>'
-            f'<stop offset="1" stop-color="#fbbf24" stop-opacity="0"/></linearGradient></defs>'
-            f'<path d="{area}" fill="url(#g)"/><path d="{path}" fill="none" stroke="#fbbf24" stroke-width="2.2"/>'
+            f'<stop offset="0" stop-color="#a78bfa" stop-opacity=".35"/>'
+            f'<stop offset="1" stop-color="#a78bfa" stop-opacity="0"/></linearGradient></defs>'
+            f'<path d="{area}" fill="url(#g)"/><path class="draw" pathLength="1" d="{path}" fill="none" stroke="#a78bfa" stroke-width="2.2"/>'
             f'{dots}{labels}</svg>')
 
 
-PALETTE = ["#2dd4bf", "#60a5fa", "#fbbf24", "#a78bfa", "#f472b6", "#34d399", "#fb923c", "#94a3b8"]
+PALETTE = ["#22d3ee", "#3b82f6", "#a78bfa", "#8b5cf6", "#ec4899", "#34d399", "#fb923c", "#94a3b8"]
 
 
 def _donut(items: list[tuple[str, float]], size=190) -> str:
@@ -91,7 +91,7 @@ def _donut(items: list[tuple[str, float]], size=190) -> str:
         x1, y1 = c + r * cos(ang), c + r * sin(ang)
         x2, y2 = c + r * cos(ang + sweep), c + r * sin(ang + sweep)
         arcs.append(f'<path d="M{x1:.2f},{y1:.2f} A{r},{r} 0 {1 if sweep > pi else 0} 1 {x2:.2f},{y2:.2f}" '
-                    f'fill="none" stroke="{PALETTE[i % 8]}" stroke-width="{sw}"/>')
+                    f'class="arc" pathLength="1" style="--d:{i * .12:.2f}s" fill="none" stroke="{PALETTE[i % 8]}" stroke-width="{sw}"/>')
         ang += sweep
     legend = "".join(
         f'<div class="lg"><i style="background:{PALETTE[i % 8]}"></i>{escape(n[:22])}'
@@ -128,10 +128,10 @@ def _dumbbell(items, width=560, row_h=40) -> str:
         xw = label_w + it.spread_pct / mx * span
         out.append(
             f'<text x="0" y="{y + 4}" class="lbl">{escape(it.item[:27])}</text>'
-            f'<line x1="{xb}" y1="{y}" x2="{xw:.1f}" y2="{y}" stroke="#334568" stroke-width="3" stroke-linecap="round"/>'
-            f'<circle cx="{xb}" cy="{y}" r="5" fill="#2dd4bf"/>'
-            f'<circle cx="{xa:.1f}" cy="{y}" r="4" fill="#fbbf24"/>'
-            f'<circle cx="{xw:.1f}" cy="{y}" r="5" fill="#f87171"/>'
+            f'<line x1="{xb}" y1="{y}" x2="{xw:.1f}" y2="{y}" stroke="#4c3a99" stroke-width="3" stroke-linecap="round"/>'
+            f'<circle cx="{xb}" cy="{y}" r="5" fill="#22d3ee"/>'
+            f'<circle cx="{xa:.1f}" cy="{y}" r="4" fill="#a78bfa"/>'
+            f'<circle cx="{xw:.1f}" cy="{y}" r="5" fill="#f472b6"/>'
             f'<text x="{xw + 10:.1f}" y="{y + 4}" class="val">+{it.spread_pct:.0f}%</text>')
     h = len(items) * row_h + 6
     return f'<svg viewBox="0 0 {width} {h}" role="img">{"".join(out)}</svg>'
@@ -145,7 +145,7 @@ def _spark(values: list[float], rising: bool, width=130, height=34) -> str:
     span = (hi - lo) or 1
     step = (width - 8) / (len(values) - 1)
     xy = [(4 + i * step, 4 + (height - 8) * (1 - (v - lo) / span)) for i, v in enumerate(values)]
-    col = "#f87171" if rising else "#2dd4bf"
+    col = "#f472b6" if rising else "#22d3ee"
     pts = " ".join(f"{x:.1f},{y:.1f}" for x, y in xy)
     return (f'<svg viewBox="0 0 {width} {height}" role="img" style="width:{width}px">'
             f'<polyline points="{pts}" fill="none" stroke="{col}" stroke-width="2" stroke-linejoin="round"/>'
@@ -158,8 +158,8 @@ def _kpi(label: str, value: str, sub: str = "", tone: str = "") -> str:
 
 
 CSS = """
-:root{--bg:#0b1220;--card:#111a2e;--line:#1f2b45;--tx:#e6edf7;--mut:#8da2c0;--teal:#2dd4bf;--amb:#fbbf24;--red:#f87171}
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(1200px 600px at 10% -10%,#16223d,var(--bg));
+:root{--bg:#0f0b24;--card:#19123a;--line:#32266b;--tx:#e6edf7;--mut:#a9a3d1;--teal:#22d3ee;--amb:#a78bfa;--red:#f472b6}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(1200px 600px at 10% -10%,#3b1d8f,var(--bg));
 color:var(--tx);font:15px/1.5 -apple-system,Segoe UI,Inter,Roboto,sans-serif;padding:40px 24px}
 .wrap{max-width:1080px;margin:auto}h1{font-size:30px;margin:0 0 4px;letter-spacing:-.02em}
 h1 span{color:var(--teal)}.sub{color:var(--mut);margin-bottom:28px}
@@ -173,7 +173,7 @@ h2{font-size:14px;color:var(--mut);text-transform:uppercase;letter-spacing:.08em
 svg{width:100%;height:auto}.lbl{fill:var(--mut);font-size:11px}.val{fill:var(--tx);font-size:11px;font-weight:600}
 table{width:100%;border-collapse:collapse;font-size:13.5px}th{color:var(--mut);text-align:left;font-weight:500}
 td,th{padding:7px 6px;border-bottom:1px solid var(--line);vertical-align:top}td.n{text-align:right;white-space:nowrap}
-.tag{display:inline-block;background:#1b2a49;border-radius:6px;padding:1px 7px;margin:1px 3px 1px 0;font-size:12px;color:#b9c8e0}
+.tag{display:inline-block;background:#2a1f5c;border-radius:6px;padding:1px 7px;margin:1px 3px 1px 0;font-size:12px;color:#b9c8e0}
 .big{font-size:38px;font-weight:800;color:var(--teal);letter-spacing:-.02em}
 .foot{color:var(--mut);font-size:12px;margin-top:26px}
 .donut{display:flex;align-items:center;gap:18px}.donut svg{width:190px;flex:none}
@@ -181,12 +181,26 @@ td,th{padding:7px 6px;border-bottom:1px solid var(--line);vertical-align:top}td.
 .legend{display:flex;flex-direction:column;gap:5px;font-size:12.5px;flex:1}.legend.row{flex-direction:row;flex-wrap:wrap;gap:6px 16px;margin-top:10px}
 .lg{display:flex;align-items:center;gap:7px;color:#c3d0e6}.lg i{width:10px;height:10px;border-radius:3px;flex:none}.lg b{margin-left:auto;color:var(--mut);font-weight:600}.legend.row .lg b{margin-left:4px}
 .stack{display:flex;height:16px;border-radius:8px;overflow:hidden;background:var(--line)}.stack span{display:block}
-.pill{display:inline-block;padding:1px 8px;border-radius:99px;font-size:11.5px;background:#1b2a49;color:#b9c8e0}
+.pill{display:inline-block;padding:1px 8px;border-radius:99px;font-size:11.5px;background:#2a1f5c;color:#b9c8e0}
 .pill.hi{background:#3b1d24;color:#fca5a5}.pill.md{background:#3a2f12;color:#fcd34d}.pill.lo{background:#12332f;color:#5eead4}
 .hero{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:26px}
 .hero .sub{margin:0}.badge{border:1px solid var(--line);border-radius:99px;padding:4px 12px;color:var(--mut);font-size:12px}
 .hint{color:var(--mut);font-size:12.5px;margin:-4px 0 10px}
 @media(max-width:560px){.donut{flex-direction:column;align-items:stretch}.donut svg{width:170px;margin:auto}}
+h1 span{background:linear-gradient(90deg,#22d3ee,#8b5cf6,#ec4899,#22d3ee);background-size:250% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:hue 6s linear infinite}
+.card,.kpi{animation:rise .7s cubic-bezier(.2,.8,.2,1) both;transition:transform .25s,box-shadow .25s,border-color .25s}
+.card:hover,.kpi:hover{transform:translateY(-4px);border-color:#8b5cf6;box-shadow:0 14px 34px #8b5cf633}
+.kpi:nth-child(2){animation-delay:.08s}.kpi:nth-child(3){animation-delay:.16s}.kpi:nth-child(4){animation-delay:.24s}
+.card,.kpi{min-width:0}.card{overflow-x:auto}.grid.c2{grid-template-columns:repeat(2,minmax(0,1fr))}@media(max-width:820px){.grid.c2{grid-template-columns:minmax(0,1fr)}}
+.kpi{border-top:3px solid #8b5cf6}.kpi:nth-child(2){border-top-color:#3b82f6}.kpi:nth-child(3){border-top-color:#22d3ee}.kpi:nth-child(4){border-top-color:#ec4899}
+.art{width:150px;flex:none}.art rect{transform-box:fill-box;transform-origin:bottom;animation:grow 1.2s ease both}.art .lens{animation:scan 5s ease-in-out infinite alternate}
+.arc{stroke-dasharray:1;animation:draw 1.1s ease var(--d) both}.draw{stroke-dasharray:1;animation:draw 2s ease both}
+.stack span{transform-origin:left;animation:wide 1.2s ease both}
+tr{transition:background .2s}tr:hover td{background:#8b5cf61a}
+@keyframes hue{to{background-position:250% 0}}@keyframes rise{from{opacity:0;transform:translateY(24px)}}
+@keyframes grow{from{transform:scaleY(0)}}@keyframes scan{to{transform:translate(58px,4px)}}
+@keyframes draw{from{stroke-dashoffset:1}}@keyframes wide{from{transform:scaleX(0)}}
+@media(prefers-reduced-motion:reduce),print{*{animation:none!important;transition:none!important}}
 """
 
 
@@ -194,9 +208,9 @@ def _contracts(a: Analysis) -> str:
     c = a.contracts
     if not c:
         return ""
-    parts = [("Covered", c.spend[COVERED], "#2dd4bf"),
-             ("Outside contract dates", c.spend[OUTSIDE], "#fbbf24"),
-             ("No contract", c.spend[NONE], "#f87171")]
+    parts = [("Covered", c.spend[COVERED], "#22d3ee"),
+             ("Outside contract dates", c.spend[OUTSIDE], "#a78bfa"),
+             ("No contract", c.spend[NONE], "#f472b6")]
     if c.spend[UNDATED]:
         parts.append(("Undated", c.spend[UNDATED], "#94a3b8"))
     urows = "".join(
@@ -266,10 +280,10 @@ def render(a: Analysis, title: str = "Spend Analysis") -> str:
     cls = a.classification
     class_card = ""
     if cls:
-        parts = [("Provided", cls["given"]["spend"], "#60a5fa"),
-                 ("Auto: keywords", cls["keyword"]["spend"], "#2dd4bf"),
-                 ("Auto: supplier history", cls["supplier"]["spend"], "#a78bfa"),
-                 ("Unclassified", cls["none"]["spend"], "#f87171")]
+        parts = [("Provided", cls["given"]["spend"], "#3b82f6"),
+                 ("Auto: keywords", cls["keyword"]["spend"], "#22d3ee"),
+                 ("Auto: supplier history", cls["supplier"]["spend"], "#8b5cf6"),
+                 ("Unclassified", cls["none"]["spend"], "#f472b6")]
         src_rows = "".join(
             f"<tr><td>{n}</td><td class='n'>{cls[k]['rows']:,}</td><td class='n'>{money(cls[k]['spend'])}</td></tr>"
             for k, n in (("given", "Provided in the file"), ("keyword", "Auto: keyword match"),
@@ -298,8 +312,8 @@ def render(a: Analysis, title: str = "Spend Analysis") -> str:
             f"<td class='n'>{money(i.gap_value)}</td></tr>" for i in top[:6])
         price_card = f"""<div class="grid c2" style="margin-top:16px">
  <div class="card"><h2>Price spread, same item across suppliers</h2>
-  <div class="hint"><span style="color:#2dd4bf">&#9679;</span> cheapest paid
-   <span style="color:#fbbf24">&#9679;</span> average <span style="color:#f87171">&#9679;</span> dearest paid</div>
+  <div class="hint"><span style="color:#22d3ee">&#9679;</span> cheapest paid
+   <span style="color:#a78bfa">&#9679;</span> average <span style="color:#f472b6">&#9679;</span> dearest paid</div>
   {_dumbbell(top)}</div>
  <div class="card"><h2>Biggest price gaps</h2>
   <div class="big" style="font-size:30px">{money(a.price_gap_total)}</div>
@@ -343,6 +357,7 @@ def render(a: Analysis, title: str = "Spend Analysis") -> str:
 <style>{CSS}</style></head><body><div class="wrap">
 <div class="hero"><div><h1>Spend<span>Lens</span> &middot; {escape(title)}</h1>
 <div class="sub">Generated by SpendLens. Savings figures use illustrative assumptions.</div></div>
+<svg class="art" viewBox="0 0 150 90" aria-hidden="true"><g fill="#8b5cf6"><rect x="14" y="52" width="16" height="30" rx="4"/><rect x="38" y="34" width="16" height="48" rx="4" fill="#3b82f6"/><rect x="62" y="44" width="16" height="38" rx="4" fill="#22d3ee"/><rect x="86" y="20" width="16" height="62" rx="4"/><rect x="110" y="8" width="16" height="74" rx="4" fill="#ec4899"/></g><g class="lens" fill="none" stroke="#fff" stroke-width="5"><circle cx="46" cy="36" r="19" fill="#ffffff18"/><path d="M60 50l16 16" stroke-linecap="round"/></g></svg>
 <span class="badge">v{__version__} &middot; runs locally, no data leaves your machine</span></div>
 <div class="grid k4">{kpis}</div>
 <div class="grid c2" style="margin-top:16px">
