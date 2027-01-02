@@ -10,6 +10,8 @@ from .classify import TAXONOMY, classify_rows
 from .numbers import to_float
 from .contracts import Contract, Coverage, contract_coverage
 from .names import name_similarity, normalize_name
+from .scorecard import scorecard
+from .tracker import Summary, merge, opportunities, summarise
 from .trend import has_dates, price_trend
 from .variance import has_price_columns, price_variance
 
@@ -57,6 +59,10 @@ class Analysis:
     review_all: list = field(default_factory=list)           # every low-confidence guess, biggest first
     contracts: Coverage | None = None                        # set when a contract list is given
     savings_levers: list = field(default_factory=list)       # (name, spend it applies to, assumption)
+    scorecard: list = field(default_factory=list)            # Score per supplier, biggest spend first
+    ratings_unmatched: list = field(default_factory=list)
+    tracker: list = field(default_factory=list)              # opportunities merged with the saved tracker
+    tracker_summary: Summary | None = None
 
 
 def load(path: str) -> list[dict]:
@@ -120,7 +126,8 @@ def analyze(rows: list[dict], assumptions: dict | None = None,
             fuzzy_threshold: float = 0.88, classify: bool = True,
             min_confidence: float = 0.0, taxonomy: dict | None = None,
             taxonomy_label: str = "", trend_period: str = "month",
-            contracts: list[Contract] | None = None) -> Analysis:
+            contracts: list[Contract] | None = None, ratings: list[dict] | None = None,
+            saved_tracker: list[dict] | None = None) -> Analysis:
     a = Analysis()
     assume = {**DEFAULT_ASSUMPTIONS, **(assumptions or {})}
     if not rows:
@@ -243,4 +250,9 @@ def analyze(rows: list[dict], assumptions: dict | None = None,
             ("Price harmonisation", a.price_gap_total, assume["price_harmonisation"]))
     a.savings = {name: base * rate for name, base, rate in a.savings_levers}
     a.savings_total = sum(a.savings.values())
+
+    a.scorecard, a.ratings_unmatched = scorecard(rows, canon_of, a.price_items, a.contracts,
+                                                 ratings, fuzzy_threshold)
+    a.tracker = merge(opportunities(a), saved_tracker or [])
+    a.tracker_summary = summarise(a.tracker)
     return a

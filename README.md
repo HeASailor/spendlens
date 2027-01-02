@@ -12,6 +12,8 @@ No dependencies. No cloud. No data leaves your machine.
 
 Drop CSV or Excel exports into `raw/` and double-click `run.bat` (Windows) or `run.command` (Mac). Columns are detected automatically. You get the report, an action list, a pivot-ready spend cube, data quality checks and a category review file. See [START_HERE.md](START_HERE.md).
 
+**v0.8** adds a savings tracker (owner, status, realised value) and a supplier scorecard.
+
 **v0.7.1** stops and asks when a number such as 1.234 could be read two ways, reads UTF-16 and Windows-1252 exports, and lets you set date order, dollar currency and supplier merges.
 
 **v0.7** converts multiple currencies to INR using your own rate file, reads decimal-comma amounts and standardises units of measure (see START_HERE.md).
@@ -43,6 +45,7 @@ spendlens analyze spend.csv --taxonomy my_categories.csv
 
 spendlens generate -o spend.csv --contracts contracts.csv      # demo spend and contract list
 spendlens analyze spend.csv --contracts contracts.csv --excel findings.xlsx
+spendlens analyze spend.csv --tracker savings_tracker.csv   # track savings between runs
 ```
 
 Prefer not to install? `python -m spendlens analyze spend.csv` works from the repo root.
@@ -84,7 +87,7 @@ spendlens generate [-o spend.csv] [-n 4000] [--seed 42] [--contracts FILE]
 spendlens analyze  spend.csv [-o report.html] [--title "..."] [--units intl|indian] [--fuzzy 0.88]
                    [--no-classify] [--min-confidence 0.6]
                    [--taxonomy FILE] [--taxonomy-mode extend|replace] [--trend-period month|quarter]
-                   [--contracts FILE] [--excel FILE]
+                   [--contracts FILE] [--excel FILE] [--tracker FILE] [--ratings FILE]
 spendlens classify spend.csv [-o classified.csv] [--min-confidence 0.6] [--overwrite]
                    [--taxonomy FILE] [--taxonomy-mode extend|replace]
 spendlens taxonomy [-o taxonomy.csv]
@@ -135,6 +138,33 @@ Pass a contract list with `--contracts`. Start from `docs/sample_contracts.csv`:
 - **Covered is not compliant.** It means a contract existed. Price, terms and volume are not checked.
 - Coverage is not added to the savings total, because it overlaps with no-PO spend.
 
+## Savings tracker
+
+`--tracker savings_tracker.csv` turns the findings into one row per opportunity: each price gap, each duplicate
+supplier group, tail spend and no-PO spend. Fill `status` (Identified, In progress, Realised, Dropped), `owner`,
+`due` and `realised_value`, then run again with the same file.
+
+- Your entries are kept. `identified_value` stays at the first-seen figure and `latest_value` follows the new data.
+- `still_found = no` means the latest file no longer shows the finding. That can be a real fix or just a different
+  period, so check before marking it realised.
+- Realised value is what you enter. SpendLens does not verify it.
+- The previous version is saved as `<file>.bak`.
+
+## Supplier scorecard
+
+One row per merged supplier in the report and Excel export, scored out of 100.
+
+| measure | weight | points |
+|---|---|---|
+| spend with a PO | 30 | the percentage |
+| price position | 30 | 100, less 5 for each 1% paid above the best price on compared items |
+| spend under a live contract | 25 | the percentage, needs `--contracts` |
+| delivery, quality | 7.5 each | your 0-100 ratings, `--ratings` (see `docs/sample_ratings.csv`) |
+
+75 and above is Good, 50 to 75 is Watch, below 50 is Act. A measure with no data is left out, not scored as zero,
+so check the "measures used" column before comparing two suppliers. The weights are a starting point, in
+`spendlens/scorecard.py`.
+
 ## Excel export
 
 `--excel findings.xlsx` writes the full lists behind the report, with filters and a frozen header row:
@@ -148,6 +178,8 @@ Pass a contract list with `--contracts`. Start from `docs/sample_contracts.csv`:
 | Category review | every low-confidence category guess |
 | Contract coverage, Expiring contracts, Unmatched contracts | with `--contracts` (the last only if any are unmatched) |
 | Savings levers | assumptions are shaded cells; change them and the totals recalculate |
+| Savings tracker | every opportunity with status, owner and realised value |
+| Supplier scorecard | every supplier with score and measures |
 
 No extra packages are needed. Amounts are plain numbers, whatever `--units` is set to.
 
@@ -187,8 +219,8 @@ pytest
 - [x] Price trend over time per item
 - [x] Contract coverage view (spend vs. active contracts)
 - [x] Excel export alongside HTML
-- [ ] Savings tracker, from identified opportunity to realised
-- [ ] Supplier scorecard
+- [x] Savings tracker, from identified opportunity to realised
+- [x] Supplier scorecard
 
 ## How good is the classifier?
 

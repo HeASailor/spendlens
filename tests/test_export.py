@@ -45,7 +45,8 @@ def test_export_sheets_totals_and_formulas(tmp_path):
     f = tmp_path / "f.xlsx"
     names = export_xlsx(str(f), a)
     assert names == ["Summary", "Duplicate suppliers", "Price gaps", "Price trends",
-                     "Category review", "Savings levers"]
+                     "Category review", "Savings levers",
+                     "Savings tracker", "Supplier scorecard"]
     book = read(f)
     gaps = sum(float(r[8][0]) for r in book["Price gaps"][1:])
     assert abs(gaps - a.price_gap_total) < 0.01

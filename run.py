@@ -18,7 +18,7 @@ def main():
     from spendlens.pipeline import run
     from spendlens.prep import excel_to_csv
     notes = []
-    for folder in ("raw", "corrections", "contracts", "rates"):
+    for folder in ("raw", "corrections", "contracts", "rates", "ratings"):
         os.makedirs(folder, exist_ok=True)
     out = os.path.join("output", datetime.datetime.now().strftime("%Y%m%d_%H%M%S"))
     conv = os.path.join(out, "converted")
@@ -38,7 +38,9 @@ def main():
         return
     print(f"Processing {len(files)} file(s)...")
     contracts = sorted(glob.glob(os.path.join("contracts", "*.csv")))
-    s = run(files, None, out, contracts=contracts[0] if contracts else None, notes=notes)
+    ratings = sorted(glob.glob(os.path.join("ratings", "*.csv")))
+    s = run(files, None, out, contracts=contracts[0] if contracts else None, notes=notes,
+            tracker="savings_tracker.csv", ratings=ratings[0] if ratings else None)
     print(s["summary"])
     print(f"\nActions: {s['actions']}\nOutput folder: {os.path.abspath(out)}")
     webbrowser.open(Path(out, "report.html").resolve().as_uri())

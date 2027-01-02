@@ -18,6 +18,8 @@ from .names import normalize_name
 from .normalise import CURRENCY_ALIASES, DOLLARS, MARKERS, UNITS, load_file_settings, load_merges, load_rates
 from .numbers import AMBIGUOUS_COMMA, AMBIGUOUS_DOT, EU_SURE, STD_SURE
 from .prep import csv_header, to_utf8
+from .scorecard import load_ratings
+from .tracker import load_tracker, save_tracker
 from . import report
 
 REQUIRED = ["supplier", "amount"]
@@ -482,16 +484,21 @@ def actions(a, stats: dict) -> list[list]:
 
 
 def run(files, sql_file, out, title="Spend Analysis", units="indian", contracts=None,
-        memory="4GB", corrections="corrections", notes=None, rates="rates", base="INR") -> dict:
+        memory="4GB", corrections="corrections", notes=None, rates="rates", base="INR",
+        tracker=None, ratings=None) -> dict:
     stats = build(files, sql_file, out, memory, corrections, notes, rates, base)
     rows = load(stats["clean_path"])
     report.UNITS["mode"] = units
     corrected = apply_corrections(rows, load_corrections(corrections))
-    a = analyze(rows, contracts=load_contracts(contracts) if contracts else None)
+    a = analyze(rows, contracts=load_contracts(contracts) if contracts else None,
+                ratings=load_ratings(ratings) if ratings else None,
+                saved_tracker=load_tracker(tracker) if tracker else None)
     with open(os.path.join(out, "report.html"), "w", encoding="utf-8") as f:
         f.write(report.render(a, title))
     write_outputs(rows, a, out)
     export_xlsx(os.path.join(out, "findings.xlsx"), a, title)
+    if tracker:
+        save_tracker(tracker, a.tracker)
     acts = actions(a, stats)
     with open(os.path.join(out, "action_list.csv"), "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)

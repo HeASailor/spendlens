@@ -10,6 +10,8 @@ from .analyze import analyze, load
 from .contracts import load_contracts
 from .export import export_xlsx
 from .generate import write_contracts, write_csv
+from .scorecard import load_ratings
+from .tracker import load_tracker, save_tracker
 from . import report
 from .report import money, render
 from .trend import MOVE_THRESHOLD
@@ -90,6 +92,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="period for the price trend view (default: month)")
     a.add_argument("--contracts", metavar="FILE", help="contract list CSV, adds the coverage view")
     a.add_argument("--excel", metavar="FILE", help="also write the findings as an .xlsx workbook")
+    a.add_argument("--tracker", metavar="FILE", help="savings tracker CSV: created, then updated on each run")
+    a.add_argument("--ratings", metavar="FILE", help="delivery and quality ratings CSV for the scorecard")
 
     c = sub.add_parser("classify", help="fill missing categories and write a new CSV")
     c.add_argument("csv")
@@ -110,13 +114,16 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--units", choices=["intl", "indian"], default="indian")
     r.add_argument("--contracts", metavar="FILE")
     r.add_argument("--memory", default="4GB")
+    r.add_argument("--tracker", metavar="FILE")
+    r.add_argument("--ratings", metavar="FILE")
 
     args = p.parse_args(argv)
 
     if args.cmd == "pipeline":
         from .pipeline import run
         try:
-            s = run(args.files, args.sql, args.out, args.title, args.units, args.contracts, args.memory)
+            s = run(args.files, args.sql, args.out, args.title, args.units, args.contracts, args.memory,
+                    tracker=args.tracker, ratings=args.ratings)
         except Exception as e:
             print(f"error: {e}", file=sys.stderr)
             return 1
@@ -142,6 +149,8 @@ def main(argv: list[str] | None = None) -> int:
         rows = load(args.csv)
         taxonomy, label = _taxonomy(args)
         contracts = load_contracts(args.contracts) if args.contracts else None
+        ratings = load_ratings(args.ratings) if args.ratings else None
+        saved = load_tracker(args.tracker) if args.tracker else None
     except (OSError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -152,7 +161,8 @@ def main(argv: list[str] | None = None) -> int:
     report.UNITS["mode"] = args.units
     res = analyze(rows, fuzzy_threshold=args.fuzzy, classify=not args.no_classify,
                   min_confidence=args.min_confidence, taxonomy=taxonomy, taxonomy_label=label,
-                  trend_period=args.trend_period, contracts=contracts)
+                  trend_period=args.trend_period, contracts=contracts,
+                  ratings=ratings, saved_tracker=saved)
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(render(res, args.title))
 
@@ -178,6 +188,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"             {len(c.unmatched)} contract(s) matched no supplier in the spend file")
     print(f"Savings      ~{money(res.savings_total)} identified")
     print(f"Report       {args.out}")
+    if args.tracker:
+        try:
+            save_tracker(args.tracker, res.tracker)
+        except OSError as e:
+            print(f"error: could not save the tracker (is it open in Excel?): {e}", file=sys.stderr)
+            return 1
+        t = res.tracker_summary
+        print(f"Tracker      {args.tracker}: {len(res.tracker)} opportunities, {money(t.realised)} realised")
     if args.excel:
         try:
             names = export_xlsx(args.excel, res, args.title)

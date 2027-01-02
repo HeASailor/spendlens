@@ -11,3 +11,6 @@ output/
 corrections/
 contracts/
 rates/
+ratings/
+savings_tracker.csv
+savings_tracker.csv.bak

@@ -121,6 +121,27 @@ def sheets(a: Analysis, title: str = "Spend Analysis") -> list[Sheet]:
                  for k in c.unmatched]))
 
     out.append(_savings(a))
+
+    out.append(_table(
+        "Savings tracker",
+        [("ID", "text", 15), ("Lever", "text", 30), ("Opportunity", "text", 52),
+         ("Identified", "money", 15), ("Latest", "money", 15), ("Status", "text", 13),
+         ("Owner", "text", 18), ("Due", "text", 13), ("Realised", "money", 15),
+         ("Notes", "text", 36), ("Still found", "text", 12)],
+        [[r["id"], r["lever"], r["opportunity"], r["identified_value"], r["latest_value"],
+          r["status"], r["owner"], r["due"], r["realised_value"], r["notes"], r["still_found"]]
+         for r in a.tracker]))
+    out.append(_table(
+        "Supplier scorecard",
+        [("Supplier", "text", 32), ("Spend", "money", 16), ("Invoices", "int", 10),
+         ("Score", "dec", 9), ("Band", "text", 10), ("Measures used", "int", 15),
+         ("With PO", "pct", 11), ("Above best price", "pct", 18), ("Under contract", "pct", 17),
+         ("Delivery", "dec", 11), ("Quality", "dec", 10)],
+        [[s.supplier, s.spend, s.invoices, s.score, s.band, s.measures,
+          None if s.po_pct is None else s.po_pct / 100,
+          None if s.premium_pct is None else s.premium_pct / 100,
+          None if s.contract_pct is None else s.contract_pct / 100,
+          s.delivery, s.quality] for s in a.scorecard]))
     return out
 
 

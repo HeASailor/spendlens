@@ -248,6 +248,54 @@ def _contracts(a: Analysis) -> str:
 </div>"""
 
 
+def _tracker(a: Analysis) -> str:
+    t = a.tracker_summary
+    if not a.tracker:
+        return ""
+    rows = "".join(
+        f"<tr><td>{escape(r['opportunity'])}<br><span class='tag'>{escape(r['id'])}</span>"
+        f"{'<span class=tag>not in latest data</span>' if r['still_found'] == 'no' else ''}</td>"
+        f"<td>{escape(r['owner'] or 'Unassigned')}</td>"
+        f"<td><span class='pill {'lo' if r['status'] == 'Realised' else 'md' if r['status'] == 'In progress' else ''}'>{r['status']}</span></td>"
+        f"<td class='n'>{money(r['identified_value'])}</td><td class='n'>{money(r['realised_value'])}</td></tr>"
+        for r in a.tracker[:10])
+    more = (f"<div class='hint' style='margin-top:10px'>{len(a.tracker) - 10} more in the Excel export.</div>"
+            if len(a.tracker) > 10 else "")
+    parts = [("Realised", min(t.realised, t.identified), "#22d3ee"), ("In progress", t.in_progress, "#a78bfa"),
+             ("Not realised yet", max(t.identified - t.in_progress - t.realised, 0), "#4c3a99")]
+    return f"""<div class="card" style="margin-top:16px"><h2>Savings tracker</h2>
+  <div class="hint">Identified {money(t.identified)} &middot; in progress {money(t.in_progress)} &middot;
+   realised {money(t.realised)}. Realised figures are the ones entered in the tracker, not verified by SpendLens.</div>
+  {_stack(parts)}
+  <table style="margin-top:14px"><tr><th>Opportunity</th><th>Owner</th><th>Status</th><th class="n">Identified</th>
+   <th class="n">Realised</th></tr>{rows}</table>{more}</div>"""
+
+
+def _scorecard(a: Analysis) -> str:
+    if not a.scorecard:
+        return ""
+
+    def pct(v):
+        return "&ndash;" if v is None else f"{v:.0f}%"
+
+    tone = {"Good": "lo", "Watch": "md", "Act": "hi", "No data": ""}
+    rows = "".join(
+        f"<tr><td>{escape(s.supplier)}</td><td class='n'>{money(s.spend)}</td><td class='n'>{pct(s.po_pct)}</td>"
+        f"<td class='n'>{pct(s.premium_pct)}</td><td class='n'>{pct(s.contract_pct)}</td>"
+        f"<td class='n'><span class='pill {tone[s.band]}'>"
+        f"{'&ndash;' if s.score is None else f'{s.score:.0f}'} {s.band}</span></td>"
+        f"<td class='n'>{s.measures} of 5</td></tr>" for s in a.scorecard[:15])
+    note = ""
+    if a.ratings_unmatched:
+        note = ("<div class='hint' style='margin-top:10px'>Ratings not matched to any supplier: "
+                f"{escape(', '.join(a.ratings_unmatched[:4]))}. Check the names.</div>")
+    return f"""<div class="card" style="margin-top:16px"><h2>Supplier scorecard, top {min(15, len(a.scorecard))} by spend</h2>
+  <div class="hint">Score out of 100 from PO compliance, price position and contract coverage, plus delivery and
+   quality if you supply ratings. Missing measures are left out, so compare suppliers with the same number of measures.</div>
+  <table><tr><th>Supplier</th><th class="n">Spend</th><th class="n">With PO</th><th class="n">Above best price</th>
+   <th class="n">Under contract</th><th class="n">Score</th><th class="n">Measures</th></tr>{rows}</table>{note}</div>"""
+
+
 def render(a: Analysis, title: str = "Spend Analysis") -> str:
     dup_pct = (1 - a.unique_suppliers / a.supplier_records) * 100 if a.supplier_records else 0
     tail_pct = a.tail_spend / a.total_spend * 100 if a.total_spend else 0
@@ -348,6 +396,7 @@ def render(a: Analysis, title: str = "Spend Analysis") -> str:
   <table><tr><th>Item</th><th>Unit price by {unit}</th><th class="n">Early to late</th><th class="n">Change</th></tr>{trows}</table></div>"""
 
     contract_card = _contracts(a)
+    follow_cards = _tracker(a) + _scorecard(a)
 
     sav_rows = "".join(
         f"<tr><td>{escape(k)}</td><td class='n'>{money(v)}</td></tr>" for k, v in a.savings.items())
@@ -364,7 +413,7 @@ def render(a: Analysis, title: str = "Spend Analysis") -> str:
  <div class="card"><h2>Spend by category</h2>{_donut(a.categories)}</div>
  <div class="card"><h2>Monthly spend</h2>{_line(a.monthly)}</div>
 </div>
-{class_card}{price_card}{trend_card}{contract_card}
+{class_card}{price_card}{trend_card}{contract_card}{follow_cards}
 <div class="grid c2" style="margin-top:16px">
  <div class="card"><h2>Top suppliers (after merging duplicates)</h2>
   <table><tr><th>Supplier</th><th class="n">Spend</th><th class="n">Cumul.</th></tr>{sup_rows}</table></div>

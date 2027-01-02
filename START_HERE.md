@@ -51,5 +51,15 @@ For very large data use CSV, not Excel.
 Fill `correct_category` in category_review.csv, save it into the `corrections` folder and run again. Every later run applies it.
 Use a separate copy of the tool per client so corrections do not mix.
 
+## Savings tracker
+The first run creates `savings_tracker.csv` next to run.bat. Open it, set `status` (Identified, In progress,
+Realised, Dropped), `owner`, `due` and `realised_value`, save as CSV and run again. Your entries are kept and the
+previous version is saved as savings_tracker.csv.bak. Close the file before running.
+`still_found = no` means the latest data no longer shows that finding. Check why before calling it realised.
+
+## Supplier scorecard
+Every run scores suppliers (report.html and findings.xlsx). To include delivery and quality, put a CSV in the
+`ratings` folder with columns `supplier,delivery,quality` (0 to 100).
+
 ## Contract coverage (optional)
 Put one contract list CSV in the `contracts` folder (format in README.md).
